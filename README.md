@@ -9,8 +9,10 @@
 - 🔓 **Open-source** — полностью открытый исходный код.
 
 <p align="center">
-  <img width="45%" alt="KotAWG" src="https://github.com/user-attachments/assets/f85714b0-f8e2-4389-a694-27e235f2af2a" />
-  <img width="45%" alt="KotAWG 2" src="https://github.com/user-attachments/assets/56329e81-8127-4e4a-88ac-69965149db8c" />
+  <img width="1397" height="1089" alt="image" src="https://github.com/user-attachments/assets/7661f9d1-7175-43b0-ad7e-5f7313276357" />
+
+  <img width="1394" height="1089" alt="image" src="https://github.com/user-attachments/assets/b8283660-b883-46af-a692-1d3a6a3dd14d" />
+
 </p>
 
 
