@@ -22,12 +22,12 @@ from config_builder.presets import (
 )
 from utils.formatting import is_ip_address, normalize_cidr
 
-TUN_DEVICE_NAME = "utun19" if sys.platform == "darwin" else "CatAWG"
+TUN_DEVICE_NAME = "utun19" if sys.platform == "darwin" else "KotAWG"
 DIRECT_PHYSICAL_PROXY_NAME = "DIRECT-PHYSICAL"
 TUNNEL_1_PROXY_NAME = "TUNNEL-1-NODE"
 TUNNEL_2_PROXY_NAME = "TUNNEL-2-NODE"
 
-# Use 198.19.0.1/16 (second half of RFC 2544 198.18.0.0/15) so CatAWG NEVER conflicts
+# Use 198.19.0.1/16 (second half of RFC 2544 198.18.0.0/15) so KotAWG NEVER conflicts
 # with routers / third-party proxies that already occupy 198.18.0.0/16!
 NETGATE_FAKE_IP_RANGE = "198.19.0.1/16"
 
@@ -304,7 +304,7 @@ def generate_mihomo_config(
     # - NO `direct-nameserver`, NO `nameserver-policy` sending DNS to Ethernet 3,
     #   NO parallel fallback to 8.8.4.4/1.1.1.1, and `respect-rules: false`!
     # - Third-party browser DoH/DoT (`dns.google`, `cloudflare-dns.com`, port 853) is REJECTed
-    #   so Chrome/Edge/Firefox MUST use CatAWG -> AmneziaVPN 100.64.0.1!
+    #   so Chrome/Edge/Firefox MUST use KotAWG -> AmneziaVPN 100.64.0.1!
     effective_fake_ip_range = (app_config.fake_ip_range or NETGATE_FAKE_IP_RANGE).strip()
     tun_virtual_dns_ip = _derive_tun_dns_ip(effective_fake_ip_range)
     fake_ip_prefix_prefix = ".".join(tun_virtual_dns_ip.split(".")[:2]) + "."
@@ -461,7 +461,7 @@ def generate_mihomo_config(
     if all_dns_via_amnezia or use_amnezia_dns_policy:
         excluded_dns = set(amnezia_upstream_dns_ips)
         hijack_ips: list[str] = [
-            tun_virtual_dns_ip,  # CatAWG virtual DNS & SMHNR shield DNS on physical NIC
+            tun_virtual_dns_ip,  # KotAWG virtual DNS & SMHNR shield DNS on physical NIC
             "1.1.1.1",
             "1.0.0.1",
             "8.8.8.8",
@@ -509,7 +509,7 @@ def generate_mihomo_config(
             )
         else:
             # On Windows, install /1 routes directly instead of 0.0.0.0/0 so wireguard-nt (AmneziaVPN)
-            # NEVER sees CatAWG as a default 0.0.0.0/0 gateway and NEVER disconnects!
+            # NEVER sees KotAWG as a default 0.0.0.0/0 gateway and NEVER disconnects!
             tun_section["route-address"] = ["0.0.0.0/1", "128.0.0.0/1"]
     elif not app_config.intercept_external_vpn:
         tun_section["route-exclude-address"] = route_exclude

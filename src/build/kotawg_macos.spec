@@ -1,12 +1,12 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller specification for CatAWG macOS Apple Silicon (arm64) .app bundle."""
+"""PyInstaller specification for KotAWG macOS Apple Silicon (arm64) .app bundle."""
 
 from pathlib import Path
 
 ROOT = Path(SPECPATH).parent
 BIN_DIR = ROOT / "assets" / "bin"
 GEO_DIR = ROOT / "assets" / "geodata"
-ICON_PATH = ROOT / "assets" / "icons" / "catawg.icns"
+ICON_PATH = ROOT / "assets" / "icons" / "kotawg.icns"
 
 datas = []
 binaries = []
@@ -89,7 +89,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="CatAWG",
+    name="KotAWG",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -107,21 +107,21 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="CatAWG",
+    name="KotAWG",
 )
 
 app = BUNDLE(
     coll,
-    name="CatAWG.app",
+    name="KotAWG.app",
     icon=str(ICON_PATH) if ICON_PATH.is_file() else None,
-    bundle_identifier="com.catawg.gateway",
-    version="1.03",
+    bundle_identifier="com.kotawg.gateway",
+    version="1.0",
     info_plist={
-        "CFBundleName": "CatAWG",
-        "CFBundleDisplayName": "CatAWG",
-        "CFBundleIdentifier": "com.catawg.gateway",
-        "CFBundleShortVersionString": "1.03",
-        "CFBundleVersion": "1.03",
+        "CFBundleName": "KotAWG",
+        "CFBundleDisplayName": "KotAWG",
+        "CFBundleIdentifier": "com.kotawg.gateway",
+        "CFBundleShortVersionString": "1.0",
+        "CFBundleVersion": "1.0",
         "LSMinimumSystemVersion": "12.0",
         "NSHighResolutionCapable": True,
         "LSApplicationCategoryType": "public.app-category.utilities",

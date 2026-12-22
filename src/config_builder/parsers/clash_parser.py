@@ -57,7 +57,7 @@ def parse_clash_yaml(yaml_text: str) -> list[TunnelProfile]:
             continue
 
         cleaned = dict(entry)
-        # Strip stale interface-name or routing-mark: CatAWG binds sockets dynamically
+        # Strip stale interface-name or routing-mark: KotAWG binds sockets dynamically
         cleaned.pop("interface-name", None)
         cleaned.pop("routing-mark", None)
 

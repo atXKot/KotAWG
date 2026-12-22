@@ -1,4 +1,4 @@
-"""Lightweight RU / EN localization helper for CatAWG."""
+"""Lightweight RU / EN localization helper for KotAWG."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ def get_language() -> str:
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
     # App & Sidebar
-    "app_name": {"ru": "CatAWG", "en": "CatAWG"},
+    "app_name": {"ru": "KotAWG", "en": "KotAWG"},
     "nav_home": {"ru": "Главная", "en": "Home"},
     "nav_routing": {"ru": "Маршрутизация", "en": "Routing"},
     "nav_diagnostics": {"ru": "Диагностика", "en": "Diagnostics"},
@@ -41,17 +41,17 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "status_stopping_full": {"ru": "Остановка шлюза...", "en": "Stopping gateway..."},
     "status_error": {"ru": "Ошибка запуска", "en": "Startup error"},
     # Tray
-    "tray_active": {"ru": "CatAWG — Активен", "en": "CatAWG — Active"},
-    "tray_starting": {"ru": "CatAWG — Запуск...", "en": "CatAWG — Starting..."},
-    "tray_stopping": {"ru": "CatAWG — Остановка...", "en": "CatAWG — Stopping..."},
-    "tray_stopped": {"ru": "CatAWG — Остановлен", "en": "CatAWG — Stopped"},
+    "tray_active": {"ru": "KotAWG — Активен", "en": "KotAWG — Active"},
+    "tray_starting": {"ru": "KotAWG — Запуск...", "en": "KotAWG — Starting..."},
+    "tray_stopping": {"ru": "KotAWG — Остановка...", "en": "KotAWG — Stopping..."},
+    "tray_stopped": {"ru": "KotAWG — Остановлен", "en": "KotAWG — Stopped"},
     "tray_start": {"ru": "Запустить шлюз", "en": "Start gateway"},
     "tray_stop": {"ru": "Остановить шлюз", "en": "Stop gateway"},
     "tray_quit": {"ru": "Выход (остановить шлюз)", "en": "Exit (stop gateway)"},
-    "tray_tip_active": {"ru": "CatAWG — Шлюз активен", "en": "CatAWG — Gateway active"},
-    "tray_tip_starting": {"ru": "CatAWG — Инициализация...", "en": "CatAWG — Initializing..."},
-    "tray_tip_stopping": {"ru": f"CatAWG — Восстановление маршрутов {_OS_NAME}...", "en": f"CatAWG — Restoring {_OS_NAME} routes..."},
-    "tray_tip_stopped": {"ru": "CatAWG — Остановлен", "en": "CatAWG — Stopped"},
+    "tray_tip_active": {"ru": "KotAWG — Шлюз активен", "en": "KotAWG — Gateway active"},
+    "tray_tip_starting": {"ru": "KotAWG — Инициализация...", "en": "KotAWG — Initializing..."},
+    "tray_tip_stopping": {"ru": f"KotAWG — Восстановление маршрутов {_OS_NAME}...", "en": f"KotAWG — Restoring {_OS_NAME} routes..."},
+    "tray_tip_stopped": {"ru": "KotAWG — Остановлен", "en": "KotAWG — Stopped"},
     # Modes
     "mode_split_title": {
         "ru": "Разделение: RU напрямую + зарубежный через VPN",
@@ -159,17 +159,17 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "diag_filter_err": {"ru": "Только ошибки", "en": "Errors only"},
     "diag_clear_btn": {"ru": "Очистить", "en": "Clear"},
     # About page
-    "about_version": {"ru": "Версия программы 1.03", "en": "Version 1.03"},
+    "about_version": {"ru": "Версия программы 1.0", "en": "Version 1.0"},
     "about_desc": {
         "ru": (
-            "CatAWG — программа для раздельной маршрутизации трафика в связке с AmneziaVPN. "
+            "KotAWG — программа для раздельной маршрутизации трафика в связке с AmneziaVPN. "
             "Она позволяет направлять RU-сегмент и выбранные маршруты напрямую в сеть, минуя VPN-туннель.\n\n"
             "Протоколы: AWG и VLESS.\n"
             "Ядро: Mihomo.\n"
             "Совместимость: работает исключительно с клиентом AmneziaVPN."
         ),
         "en": (
-            "CatAWG is a split-tunneling routing utility built to work with AmneziaVPN. "
+            "KotAWG is a split-tunneling routing utility built to work with AmneziaVPN. "
             "It routes the RU segment and custom routes directly to the network, bypassing the VPN tunnel.\n\n"
             "Protocols: AWG and VLESS.\n"
             "Core: Mihomo.\n"
@@ -181,10 +181,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "GitHub:",
     },
     # Dialogs
-    "already_running_title": {"ru": "CatAWG уже запущен", "en": "CatAWG is already running"},
+    "already_running_title": {"ru": "KotAWG уже запущен", "en": "KotAWG is already running"},
     "already_running_body": {
-        "ru": f"Экземпляр CatAWG уже работает (проверьте {_TRAY_NAME_RU}).",
-        "en": f"An instance of CatAWG is already running (check the {_TRAY_NAME_EN}).",
+        "ru": f"Экземпляр KotAWG уже работает (проверьте {_TRAY_NAME_RU}).",
+        "en": f"An instance of KotAWG is already running (check the {_TRAY_NAME_EN}).",
     },
     "geo_sources_title": {"ru": "Источники баз GeoIP и GeoSite", "en": "GeoIP & GeoSite Sources"},
     "btn_save": {"ru": "Сохранить", "en": "Save"},

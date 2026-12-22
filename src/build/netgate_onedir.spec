@@ -6,7 +6,7 @@ from pathlib import Path
 ROOT = Path(SPECPATH).parent
 BIN_DIR = ROOT / "assets" / "bin"
 GEO_DIR = ROOT / "assets" / "geodata"
-ICON_PATH = ROOT / "assets" / "icons" / "catawg.ico"
+ICON_PATH = ROOT / "assets" / "icons" / "kotawg.ico"
 
 datas = []
 binaries = []
@@ -89,7 +89,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="CatAWG",
+    name="KotAWG",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -110,5 +110,5 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="CatAWG",
+    name="KotAWG",
 )

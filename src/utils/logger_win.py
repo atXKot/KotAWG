@@ -26,8 +26,8 @@ def get_app_data_dir() -> Path:
     """Return writable data directory for user settings, logs, and runtime state (cached)."""
     if getattr(sys, "frozen", False):
         exe_dir = Path(sys.executable).resolve().parent
-        # Any Inno Setup installation (whether under Program Files or a custom folder like D:\Apps\CatAWG)
-        # has unins000.exe alongside the executable. Always keep user state in %LOCALAPPDATA%\CatAWG
+        # Any Inno Setup installation (whether under Program Files or a custom folder like D:\Apps\KotAWG)
+        # has unins000.exe alongside the executable. Always keep user state in %LOCALAPPDATA%\KotAWG
         # so upgrades/uninstalls preserve user settings and non-admin launches never hit PermissionError.
         is_installed = (
             "program files" in str(exe_dir).lower()
@@ -36,13 +36,13 @@ def get_app_data_dir() -> Path:
         )
         if is_installed:
             local_app = os.environ.get("LOCALAPPDATA") or os.environ.get("PROGRAMDATA")
-            base = Path(local_app) / "CatAWG" if local_app else exe_dir / "data"
+            base = Path(local_app) / "KotAWG" if local_app else exe_dir / "data"
         else:
             candidate = exe_dir / "data"
             if _is_writable_dir(candidate):
                 return candidate
             local_app = os.environ.get("LOCALAPPDATA") or os.environ.get("TEMP", ".")
-            base = Path(local_app) / "CatAWG"
+            base = Path(local_app) / "KotAWG"
     else:
         base = Path(__file__).resolve().parent.parent / "data"
     base.mkdir(parents=True, exist_ok=True)
@@ -55,7 +55,7 @@ def get_privileged_bin_dir() -> Path:
     if sys.platform == "win32":
         prog_data = os.environ.get("PROGRAMDATA")
         if prog_data:
-            candidate = Path(prog_data) / "CatAWG" / "bin"
+            candidate = Path(prog_data) / "KotAWG" / "bin"
             if _is_writable_dir(candidate):
                 return candidate
     fallback = get_executable_dir() / "assets" / "bin"
@@ -82,7 +82,7 @@ def setup_logging(level: int = logging.INFO) -> logging.Logger:
     """Configure root logger for console and size-bounded rotating file output (max 3x5 MB)."""
     log_dir = get_app_data_dir() / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
-    log_file = log_dir / "catawg.log"
+    log_file = log_dir / "kotawg.log"
 
     formatter = logging.Formatter(
         fmt="%(asctime)s [%(levelname)s] %(name)s: %(message)s",

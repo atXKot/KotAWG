@@ -1,4 +1,4 @@
-"""Atomic, lock-protected JSON persistence for CatAWG routing rules and settings."""
+"""Atomic, lock-protected JSON persistence for KotAWG routing rules and settings."""
 
 from __future__ import annotations
 
@@ -16,10 +16,10 @@ logger = logging.getLogger("netgate.state_store")
 
 
 class StateStore:
-    """Loads and saves AppConfig safely to catawg_state.json with Windows file-lock retry."""
+    """Loads and saves AppConfig safely to kotawg_state.json with Windows file-lock retry."""
 
     def __init__(self, path: Path | None = None) -> None:
-        self.path = path or (get_app_data_dir() / "catawg_state.json")
+        self.path = path or (get_app_data_dir() / "kotawg_state.json")
         self._lock = threading.RLock()
 
     def load(self) -> AppConfig:

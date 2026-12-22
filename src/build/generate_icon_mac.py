@@ -1,4 +1,4 @@
-"""Generate a crisp multi-resolution macOS .icns icon (16..1024 px Retina) for CatAWG (ginger cat in peace cap)."""
+"""Generate a crisp multi-resolution macOS .icns icon (16..1024 px Retina) for KotAWG (ginger cat in peace cap)."""
 
 from __future__ import annotations
 
@@ -68,7 +68,7 @@ def build_icns(output_path: Path) -> None:
 def main() -> int:
     app = QGuiApplication(sys.argv)
     _ = app
-    out = ROOT / "assets" / "icons" / "catawg.icns"
+    out = ROOT / "assets" / "icons" / "kotawg.icns"
     build_icns(out)
     print(f"Generated macOS icon: {out} ({out.stat().st_size} bytes)")
     return 0

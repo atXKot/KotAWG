@@ -1010,7 +1010,7 @@ class DashboardPage(QWidget):
         is_admin = bool(env_info.get("is_admin", False))
         mihomo_path = env_info.get("mihomo_path")
         if not is_admin:
-            warnings.append("Приложение запущено без прав Администратора — создание CatAWG невозможно.")
+            warnings.append("Приложение запущено без прав Администратора — создание KotAWG невозможно.")
         if not mihomo_path:
             bin_hint = "mihomo (macOS arm64)" if sys.platform == "darwin" else "mihomo.exe"
             warnings.append(f"Не найден бинарник {bin_hint} в папке assets/bin/.")
@@ -1087,9 +1087,9 @@ class DashboardPage(QWidget):
             )
         else:
             self._cards[StreamType.TUNNEL_1].set_node_info(
-                "Launch AmneziaVPN — CatAWG will detect it automatically"
+                "Launch AmneziaVPN — KotAWG will detect it automatically"
                 if en else
-                "Запустите клиент AmneziaVPN — CatAWG подхватит его автоматически",
+                "Запустите клиент AmneziaVPN — KotAWG подхватит его автоматически",
                 role_hint="Waiting for VPN" if en else "Ожидание VPN",
             )
 

@@ -1,1 +1,1 @@
-"""PySide6 Windows 11 Fluent UI for CatAWG."""
+"""PySide6 Windows 11 Fluent UI for KotAWG."""

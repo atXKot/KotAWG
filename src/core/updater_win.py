@@ -23,7 +23,7 @@ from utils.logger import get_executable_dir, get_privileged_bin_dir, get_project
 
 logger = logging.getLogger("netgate.updater")
 
-USER_AGENT = "CatAWG-Updater/1.03"
+USER_AGENT = "KotAWG-Updater/1.0"
 MAX_ARCHIVE_UNCOMPRESSED_BYTES = 160 * 1024 * 1024  # 160 MB ZipBomb guard
 
 
@@ -256,7 +256,7 @@ class GeodataUpdateWorker(QThread):
         self._home_dir = home_dir
 
     def run(self) -> None:
-        tmp_dir = Path(tempfile.mkdtemp(prefix="catawg_geo_"))
+        tmp_dir = Path(tempfile.mkdtemp(prefix="kotawg_geo_"))
         try:
             self._home_dir.mkdir(parents=True, exist_ok=True)
             targets = [
@@ -308,10 +308,12 @@ class CoreCheckWorker(QThread):
             self.finished_check.emit(True, self._local_version, "", "")
             return
         try:
-            from core.app_updater import is_newer_version, parse_version_tuple
-
             tag, _url = check_latest_mihomo_release()
-            if parse_version_tuple(self._local_version) and not is_newer_version(tag, self._local_version):
+            def _pv(s: str) -> tuple[int, ...]:
+                m = re.match(r"^[vV]?(\d+(?:\.\d+)*)", (s or "").strip())
+                return tuple(int(p) for p in m.group(1).split(".")) if m else ()
+            lv, tv = _pv(self._local_version), _pv(tag)
+            if lv and tv and tv <= lv:
                 msg = f"У вас уже установлена последняя версия ядра Mihomo ({self._local_version})."
             else:
                 msg = f"Доступно обновление на GitHub: {self._local_version} → {tag}."
@@ -331,15 +333,21 @@ class CoreDownloadWorker(QThread):
         self._repo = repo
 
     def run(self) -> None:
-        tmp_dir = Path(tempfile.mkdtemp(prefix="catawg_core_"))
+        tmp_dir = Path(tempfile.mkdtemp(prefix="kotawg_core_"))
         try:
-            from core.app_updater import is_trusted_github_url
+            from urllib.parse import urlparse
 
             self.progress.emit("Поиск последнего релиза Mihomo на GitHub...")
             tag, dl_url, expected_sha256 = resolve_latest_mihomo_release(self._repo)
             if not re.fullmatch(r"v?[A-Za-z0-9._-]+", tag):
                 raise RuntimeError(f"Некорректный тег релиза Mihomo: {tag}")
-            if not is_trusted_github_url(dl_url):
+            _parsed = urlparse((dl_url or "").strip())
+            if _parsed.scheme != "https" or (_parsed.hostname or "").lower() not in (
+                "github.com",
+                "objects.githubusercontent.com",
+                "release-assets.githubusercontent.com",
+                "github-releases.githubusercontent.com",
+            ):
                 raise RuntimeError(f"Недоверенный URL загрузки Mihomo: {dl_url}")
             if not expected_sha256:
                 raise RuntimeError("Не удалось получить контрольную сумму SHA-256 для проверки Mihomo.")

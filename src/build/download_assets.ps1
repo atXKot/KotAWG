@@ -16,7 +16,7 @@ $TempDir = Join-Path $env:TEMP ("netgate_assets_" + [Guid]::NewGuid().ToString("
 
 New-Item -ItemType Directory -Force -Path $BinDir, $GeoDir, $TempDir | Out-Null
 
-$Headers = @{ "User-Agent" = "CatAWG-Builder/1.0" }
+$Headers = @{ "User-Agent" = "KotAWG-Builder/1.0" }
 
 try {
     # 1. Mihomo (Windows amd64) — resolves tag via github.com redirect to avoid api.github.com rate limits
@@ -25,7 +25,7 @@ try {
         Write-Host "[1/4] Поиск последнего релиза Mihomo (windows-amd64)..." -ForegroundColor Cyan
         $req = [System.Net.HttpWebRequest]::Create("https://github.com/MetaCubeX/mihomo/releases/latest")
         $req.AllowAutoRedirect = $false
-        $req.UserAgent = "CatAWG-Builder/1.0"
+        $req.UserAgent = "KotAWG-Builder/1.0"
         $resp = $req.GetResponse()
         $location = $resp.Headers["Location"]
         $resp.Close()

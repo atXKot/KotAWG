@@ -90,7 +90,7 @@ def test_route(
     external_vpn_dns: Optional[list[str]] = None,
     has_geodata: bool = True,
 ) -> RouteTestResult:
-    """Evaluate how CatAWG routes a domain, IP[:port], or Windows process (.exe) using the real config generator."""
+    """Evaluate how KotAWG routes a domain, IP[:port], or Windows process (.exe) using the real config generator."""
     en = get_language() == "en"
     cleaned = raw_query.strip()
     if not cleaned:
@@ -192,7 +192,7 @@ def test_route(
 
         phys = physical_interface or ("Auto (physical adapter)" if en else "Авто (физический адаптер)")
         if rejected:
-            egress_if = "REJECT (blocked by CatAWG)" if en else "REJECT (соединение заблокировано шлюзом)"
+            egress_if = "REJECT (blocked by KotAWG)" if en else "REJECT (соединение заблокировано шлюзом)"
             egress_node = "REJECT — Blocked (Zero-Leak Guard)" if en else "REJECT — Заблокировано (защита от утечек)"
         elif effective_stream == StreamType.DIRECT:
             egress_if = (

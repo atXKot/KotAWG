@@ -1,4 +1,4 @@
-"""System tray controller for CatAWG with high-contrast themed menu, status feedback, and graceful exit."""
+"""System tray controller for KotAWG with high-contrast themed menu, status feedback, and graceful exit."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from ui.theme import DARK_PALETTE, ThemePalette, build_app_icon
 from utils.i18n import tr
 
 
-class CatAWGTray(QSystemTrayIcon):
+class KotAWGTray(QSystemTrayIcon):
     """Windows system tray icon with one-click start/stop and clean shutdown."""
 
     open_requested = Signal()

@@ -1,11 +1,11 @@
 ﻿<#
 .SYNOPSIS
-    End-to-end builder for CatAWG_Setup.exe (Windows 11 Installer).
+    End-to-end builder for KotAWG_Setup.exe (Windows 11 Installer).
     1. Downloads mihomo.exe, wintun.dll, geoip.dat, geosite.dat (if missing)
     2. Sets up local Python venv & installs dependencies
     3. Generates netgate.ico & runs unit tests
-    4. Builds dist\CatAWG\CatAWG.exe (PyInstaller onedir with UAC manifest)
-    5. Compiles dist\CatAWG_Setup.exe via Inno Setup 6
+    4. Builds dist\KotAWG\KotAWG.exe (PyInstaller onedir with UAC manifest)
+    5. Compiles dist\KotAWG_Setup.exe via Inno Setup 6
 #>
 param(
     [switch]$SkipDownload,
@@ -17,7 +17,7 @@ $ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Set-Location $ProjectRoot
 
 Write-Host "===============================================" -ForegroundColor Cyan
-Write-Host "  CatAWG Windows 11 Installer Builder" -ForegroundColor Cyan
+Write-Host "  KotAWG Windows 11 Installer Builder" -ForegroundColor Cyan
 Write-Host "===============================================" -ForegroundColor Cyan
 
 # Step 1: Download Mihomo + Wintun + Geodata
@@ -27,7 +27,7 @@ if (-not $SkipDownload) {
 
 # Step 2: Select best available Python and keep temp venv/workpath in %TEMP% (avoids Google Drive sync overhead)
 $pyLauncher = Get-Command py -ErrorAction SilentlyContinue
-$buildCacheDir = Join-Path $env:TEMP "CatAWGBuild"
+$buildCacheDir = Join-Path $env:TEMP "KotAWGBuild"
 $venvDir = Join-Path $buildCacheDir "venv"
 $workDir = Join-Path $buildCacheDir "pyinstaller_work"
 $venvPython = Join-Path $venvDir "Scripts\python.exe"
@@ -73,12 +73,12 @@ if (-not $SkipTests) {
 }
 
 # Step 4: Generate crisp .ico icon
-Write-Host "`n[Сборка] Генерация иконки catawg.ico..." -ForegroundColor Yellow
+Write-Host "`n[Сборка] Генерация иконки kotawg.ico..." -ForegroundColor Yellow
 & $venvPython (Join-Path $ProjectRoot "build\generate_icon.py")
 
 # Step 5: Build PyInstaller onedir bundle (dist in %TEMP% first, then Inno Setup packs straight into project dist\)
 $distDir = Join-Path $buildCacheDir "dist"
-Write-Host "`n[Сборка] Сборка CatAWG.exe (PyInstaller + UAC manifest)..." -ForegroundColor Yellow
+Write-Host "`n[Сборка] Сборка KotAWG.exe (PyInstaller + UAC manifest)..." -ForegroundColor Yellow
 & $venvPython -m PyInstaller --clean --noconfirm --workpath $workDir --distpath $distDir (Join-Path $ProjectRoot "build\netgate_onedir.spec")
 if ($LASTEXITCODE -ne 0) {
     throw "Ошибка сборки PyInstaller!"
@@ -108,16 +108,16 @@ if (-not $iscc) {
 }
 
 Write-Host "`n[Сборка] Компиляция установочника..." -ForegroundColor Green
-& $iscc "/DSourceDistDir=$distDir\CatAWG" (Join-Path $ProjectRoot "build\installer.iss")
+& $iscc "/DSourceDistDir=$distDir\KotAWG" (Join-Path $ProjectRoot "build\installer.iss")
 if ($LASTEXITCODE -ne 0) {
     throw "Ошибка компиляции Inno Setup!"
 }
 
-$setupItem = Get-ChildItem -Path (Join-Path $ProjectRoot "dist") -Filter "CatAWG*.exe" -ErrorAction SilentlyContinue |
+$setupItem = Get-ChildItem -Path (Join-Path $ProjectRoot "dist") -Filter "KotAWG*.exe" -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTime -Descending |
     Select-Object -First 1
 if (-not $setupItem) {
-    throw "Установочник CatAWG*.exe не был создан в $(Join-Path $ProjectRoot 'dist')."
+    throw "Установочник KotAWG*.exe не был создан в $(Join-Path $ProjectRoot 'dist')."
 }
 $setupExe = $setupItem.FullName
 

@@ -1,4 +1,4 @@
-"""Main CatAWG window: 3 tabs (Dashboard, Routing, Diagnostics), auto-interception of AmneziaVPN, and live hot-reload."""
+"""Main KotAWG window: 3 tabs (Dashboard, Routing, Diagnostics), auto-interception of AmneziaVPN, and live hot-reload."""
 
 from __future__ import annotations
 
@@ -32,12 +32,6 @@ from PySide6.QtWidgets import (
 
 from config_builder.generator import generate_mihomo_config
 from config_builder.models import AppConfig, RoutingMode, StreamType
-from core.app_updater import (
-    APP_VERSION,
-    AppUpdateCheckWorker,
-    AppUpdateDownloadWorker,
-    is_newer_version,
-)
 from core.engine import GatewayEngine, GatewayState
 from core.state_store import StateStore
 from core.traffic_stats import TrafficStatsStore
@@ -64,7 +58,7 @@ from ui.pages.dashboard_page import DashboardPage
 from ui.pages.diagnostics_page import DiagnosticsPage
 from ui.pages.routing_page import RoutingPage
 from ui.theme import AmbientGlowShell, ThemePalette, build_app_icon, build_qt_palette, build_stylesheet, resolve_palette
-from ui.tray import CatAWGTray
+from ui.tray import KotAWGTray
 from utils.i18n import get_language, set_language, tr
 from utils.privileges import is_admin, relaunch_as_admin
 
@@ -203,13 +197,13 @@ class ConfigPreviewDialog(QDialog):
 
 
 class MainWindow(QMainWindow):
-    """Primary desktop window for CatAWG Windows 11 Split-Tunnel Gateway."""
+    """Primary desktop window for KotAWG Windows 11 Split-Tunnel Gateway."""
 
     engine_log_signal = Signal(str, str)
 
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("CatAWG")
+        self.setWindowTitle("KotAWG")
         self.resize(1120, 790)
         self.setMinimumSize(560, 520)
         app_icon = build_app_icon(active=False)
@@ -250,11 +244,8 @@ class MainWindow(QMainWindow):
         self._core_check_is_auto: bool = False
         self._core_dl_worker: Optional[CoreDownloadWorker] = None
         self._core_install_worker: Optional[CoreInstallWorker] = None
-        self._app_check_worker: Optional[AppUpdateCheckWorker] = None
-        self._app_dl_worker: Optional[AppUpdateDownloadWorker] = None
         self._route_reset_worker: Optional[RouteResetWorker] = None
         self._retiring_workers: set[QThread] = set()
-        self._app_update_progress: Optional[QProgressDialog] = None
         self._pending_core_swap: Optional[tuple[str, Path, bool]] = None
         self._conn_worker: Optional[ConnectionsTelemetryWorker] = None
         self._log_worker: Optional[CoreLogWorker] = None
@@ -272,12 +263,6 @@ class MainWindow(QMainWindow):
         self._core_auto_check_timer.timeout.connect(lambda: self._maybe_auto_check_core(force=True))
         self._core_auto_check_timer.start()
         QTimer.singleShot(4500, self._maybe_auto_check_core)
-
-        self._app_auto_check_timer = QTimer(self)
-        self._app_auto_check_timer.setInterval(24 * 60 * 60 * 1000)
-        self._app_auto_check_timer.timeout.connect(lambda: self._maybe_auto_check_app_update(force=True))
-        self._app_auto_check_timer.start()
-        QTimer.singleShot(6500, self._maybe_auto_check_app_update)
 
         self._geo_auto_update_timer = QTimer(self)
         self._geo_auto_update_timer.setInterval(24 * 60 * 60 * 1000)
@@ -308,7 +293,7 @@ class MainWindow(QMainWindow):
         brand_row.setContentsMargins(0, 0, 0, 0)
         brand_row.setSpacing(6)
 
-        self._brand_title = QLabel("CatAWG")
+        self._brand_title = QLabel("KotAWG")
         self._brand_title.setObjectName("AppTitle")
         brand_row.addWidget(self._brand_title, 1)
 
@@ -435,7 +420,7 @@ class MainWindow(QMainWindow):
         self._apply_sidebar_layout(force=True)
 
     def _setup_tray(self) -> None:
-        self._tray = CatAWGTray(self._palette, self)
+        self._tray = KotAWGTray(self._palette, self)
         self._tray.open_requested.connect(self._restore_from_tray)
         self._tray.toggle_gateway_requested.connect(self._toggle_gateway)
         self._tray.quit_requested.connect(self._quit_cleanly)
@@ -796,119 +781,6 @@ class MainWindow(QMainWindow):
             setattr(self, attr, None)
         self._retiring_workers.discard(worker)
 
-    def _maybe_auto_check_app_update(self, force: bool = False) -> None:
-        if not force and (time.time() - self._config.last_app_check_ts < 24 * 3600):
-            return
-        if self._app_check_worker is not None and self._app_check_worker.isRunning():
-            return
-        if self._app_dl_worker is not None and self._app_dl_worker.isRunning():
-            return
-        worker = AppUpdateCheckWorker(parent=self)
-        worker.finished_check.connect(self._on_app_update_check_finished)
-        worker.finished.connect(worker.deleteLater)
-        worker.finished.connect(lambda w=worker: self._clear_worker("_app_check_worker", w))
-        self._app_check_worker = worker
-        worker.start()
-
-    def _on_app_update_check_finished(
-        self,
-        ok: bool,
-        latest_tag: str,
-        asset_name: str,
-        asset_url: str,
-        asset_sha: str,
-        release_url: str,
-    ) -> None:
-        if not ok:
-            return
-        self._config.last_app_check_ts = time.time()
-        self._store.save(self._config)
-
-        if not latest_tag or not is_newer_version(latest_tag, APP_VERSION):
-            return
-
-        en = get_language() == "en"
-        title = "CatAWG Update" if en else "Обновление CatAWG"
-        text = (
-            f"A new CatAWG version is available: {APP_VERSION} → {latest_tag}.\n\nUpdate now?"
-            if en
-            else f"Доступна новая версия CatAWG: {APP_VERSION} → {latest_tag}.\n\nОбновить программу сейчас?"
-        )
-        self._diagnostics_page.append_log("INFO", f"Доступно обновление CatAWG: {APP_VERSION} → {latest_tag}")
-        reply = QMessageBox.question(
-            self,
-            title,
-            text,
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes,
-        )
-        if reply != QMessageBox.StandardButton.Yes:
-            return
-
-        if asset_name and asset_url:
-            self._start_app_update_download(asset_name, asset_url, asset_sha)
-        else:
-            QDesktopServices.openUrl(QUrl(release_url))
-
-    def _start_app_update_download(self, asset_name: str, asset_url: str, expected_sha256: str = "") -> None:
-        if self._app_dl_worker is not None and self._app_dl_worker.isRunning():
-            return
-        en = get_language() == "en"
-        dlg = QProgressDialog(
-            f"Downloading {asset_name}..." if en else f"Загрузка {asset_name}...",
-            "Cancel" if en else "Отмена",
-            0,
-            100,
-            self,
-        )
-        dlg.setWindowTitle("CatAWG Update" if en else "Обновление CatAWG")
-        dlg.setWindowModality(Qt.WindowModality.WindowModal)
-        dlg.setMinimumDuration(0)
-        dlg.setValue(0)
-        self._app_update_progress = dlg
-
-        worker = AppUpdateDownloadWorker(
-            asset_name=asset_name,
-            asset_url=asset_url,
-            expected_sha256=expected_sha256,
-            parent=self,
-        )
-        dlg.canceled.connect(worker.requestInterruption)
-        worker.progress_percent.connect(dlg.setValue)
-        worker.finished_download.connect(self._on_app_update_download_finished)
-        worker.finished.connect(worker.deleteLater)
-        worker.finished.connect(lambda w=worker: self._clear_worker("_app_dl_worker", w))
-        self._app_dl_worker = worker
-        worker.start()
-
-    def _on_app_update_download_finished(self, ok: bool, local_path: str, error_msg: str) -> None:
-        if self._app_update_progress is not None:
-            self._app_update_progress.close()
-            self._app_update_progress.deleteLater()
-            self._app_update_progress = None
-
-        if not ok or not local_path:
-            if error_msg and error_msg != "Загрузка отменена.":
-                QMessageBox.warning(
-                    self,
-                    "Ошибка обновления CatAWG",
-                    f"Не удалось скачать обновление:\n{error_msg}",
-                )
-            return
-
-        try:
-            if sys.platform == "darwin":
-                subprocess.Popen(["open", local_path])
-            else:
-                subprocess.Popen([local_path])
-            self._quit_cleanly()
-        except Exception as exc:
-            QMessageBox.warning(
-                self,
-                "Ошибка запуска установщика",
-                f"Файл скачан в:\n{local_path}\n\nНо не удалось запустить автоматически: {exc}",
-            )
-
     def _on_update_core_requested(self) -> None:
         if self._core_dl_worker is not None and self._core_dl_worker.isRunning():
             return
@@ -1041,7 +913,7 @@ class MainWindow(QMainWindow):
             self._config.tun_mtu = cur_mtu
             self._config.tun_mtu_user_set = True
         self._store.save(self._config)
-        self._set_ui_state(GatewayState.STARTING, "Поднятие CatAWG и настройка перехвата маршрутов...")
+        self._set_ui_state(GatewayState.STARTING, "Поднятие KotAWG и настройка перехвата маршрутов...")
         worker = GatewayActionWorker(self._engine, "start", copy.deepcopy(self._config), self)
         worker.finished_result.connect(self._on_action_finished)
         worker.finished.connect(worker.deleteLater)
@@ -1055,7 +927,7 @@ class MainWindow(QMainWindow):
         self._reload_pending = False
         # Signal telemetry workers to stop asynchronously (NEVER call .wait(1500) on the GUI thread!)
         self._stop_telemetry_workers(blocking=False)
-        self._set_ui_state(GatewayState.STOPPING, "Закрытие CatAWG и восстановление метрик AmneziaVPN...")
+        self._set_ui_state(GatewayState.STOPPING, "Закрытие KotAWG и восстановление метрик AmneziaVPN...")
         worker = GatewayActionWorker(self._engine, "stop", None, self)
         worker.finished_result.connect(self._on_action_finished)
         worker.finished.connect(worker.deleteLater)
@@ -1167,9 +1039,9 @@ class MainWindow(QMainWindow):
             en = get_language() == "en"
             self._set_ui_state(
                 GatewayState.STOPPED,
-                "Gateway stopped. CatAWG removed, Windows and AmneziaVPN routes restored."
+                "Gateway stopped. KotAWG removed, Windows and AmneziaVPN routes restored."
                 if en
-                else "Шлюз остановлен. CatAWG удалён, исходные маршруты Windows и AmneziaVPN восстановлены.",
+                else "Шлюз остановлен. KotAWG удалён, исходные маршруты Windows и AmneziaVPN восстановлены.",
             )
             if self._pending_core_swap is not None:
                 tag, staged_exe, restart_after = self._pending_core_swap
@@ -1510,10 +1382,10 @@ class MainWindow(QMainWindow):
             if not self._tray_notified:
                 self._tray_notified = True
                 self._tray.showMessage(
-                    "CatAWG",
-                    "CatAWG продолжает разделять RU и VPN трафик в фоне."
+                    "KotAWG",
+                    "KotAWG продолжает разделять RU и VPN трафик в фоне."
                     if get_language() == "ru"
-                    else "CatAWG continues splitting RU and VPN traffic in the background.",
+                    else "KotAWG continues splitting RU and VPN traffic in the background.",
                     QSystemTrayIcon.MessageIcon.Information,
                     3000,
                 )
@@ -1544,8 +1416,6 @@ class MainWindow(QMainWindow):
             self._geo_worker,
             self._core_dl_worker,
             self._core_install_worker,
-            self._app_check_worker,
-            self._app_dl_worker,
             self._route_reset_worker,
             *list(self._retiring_workers),
         ]

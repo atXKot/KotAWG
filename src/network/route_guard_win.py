@@ -21,7 +21,7 @@ logger = logging.getLogger("netgate.route_guard")
 INTERCEPT_VPN_METRIC = 500
 NETGATE_TUN_METRIC = 1
 SHIELD_HIJACK_DNS = "198.19.0.2"
-NRPT_SHIELD_COMMENT = "CatAWG_DNS_Shield"
+NRPT_SHIELD_COMMENT = "KotAWG_DNS_Shield"
 
 
 def _backup_file() -> Path:
@@ -128,7 +128,7 @@ def flush_windows_dns_cache() -> None:
 
 
 def remove_nrpt_dns_shield() -> bool:
-    """Remove CatAWG's NRPT DNS leak-protection rule cleanly without touching physical NIC settings."""
+    """Remove KotAWG's NRPT DNS leak-protection rule cleanly without touching physical NIC settings."""
     if sys.platform != "win32":
         return True
     ok, _ = _run_ps(
@@ -146,7 +146,7 @@ Write-Output 'NRPT_OFF'
 
 
 def wait_for_tun_creation(
-    device_name: str = "CatAWG",
+    device_name: str = "KotAWG",
     timeout_sec: float = 6.0,
     cancel_event: Optional[threading.Event] = None,
 ) -> bool:
@@ -160,7 +160,7 @@ def wait_for_tun_creation(
     return is_tun_adapter_present(device_name)
 
 
-def wait_for_tun_removal(device_name: str = "CatAWG", timeout_sec: float = 3.0) -> bool:
+def wait_for_tun_removal(device_name: str = "KotAWG", timeout_sec: float = 3.0) -> bool:
     deadline = time.monotonic() + timeout_sec
     while time.monotonic() < deadline:
         if not is_tun_adapter_present(device_name):
@@ -317,7 +317,7 @@ def pre_apply_vpn_routes(
         if hm_backup and not existing_backup.get("host_model_backup"):
             existing_backup["host_model_backup"] = hm_backup
 
-    # Capture pre-existing routes and exact metric on external VPN BEFORE CatAWG modifies anything
+    # Capture pre-existing routes and exact metric on external VPN BEFORE KotAWG modifies anything
     if external_vpn_name and (
         existing_backup.get("external_vpn_name") != external_vpn_name
         or "pre_existing_vpn_routes" not in existing_backup
@@ -488,7 +488,7 @@ def apply_intercept_metrics(
     original_metric: Optional[int],
     physical_adapter_name: str = "",
     physical_gateway: str = "",
-    tun_name: str = "CatAWG",
+    tun_name: str = "KotAWG",
     external_vpn_dns: Optional[list[str]] = None,
     vpn_endpoint_cidrs: Optional[list[str]] = None,
     use_split_slash1: bool = True,
@@ -637,7 +637,7 @@ if ($env:NG_PHYS) {{
     }}
 }}
 if ($physFwdEnabled) {{
-    # Router / ICS / LAN gateway mode detected: keep Forwarding enabled on CatAWG so LAN clients route through CatAWG!
+    # Router / ICS / LAN gateway mode detected: keep Forwarding enabled on KotAWG so LAN clients route through KotAWG!
     Set-NetIPInterface -InterfaceIndex $tun.ifIndex -AddressFamily IPv4 -InterfaceMetric {NETGATE_TUN_METRIC} -Forwarding Enabled -WeakHostSend Disabled -WeakHostReceive Disabled
 }} else {{
     if ($tun.Forwarding -eq 'Enabled' -or $tun.WeakHostSend -eq 'Enabled') {{
@@ -824,11 +824,11 @@ def restore_intercept_metrics(
         + f"""
 $bounced = $false
 
-# 1. Remove CatAWG NRPT DNS shield rule (zero-touch on physical NIC)
+# 1. Remove KotAWG NRPT DNS shield rule (zero-touch on physical NIC)
 Get-DnsClientNrptRule | Where-Object {{ $_.Comment -eq $env:NG_NRPT_COMMENT }} |
     Remove-DnsClientNrptRule -Force
 
-# 2. Clean ONLY temporary ActiveStore /1 (+ CatAWG-added /32) routes on physical adapter
+# 2. Clean ONLY temporary ActiveStore /1 (+ KotAWG-added /32) routes on physical adapter
 if ($env:NG_PHYS) {{
     $phys = Get-NetIPInterface -InterfaceAlias $env:NG_PHYS -AddressFamily IPv4
     if ($phys) {{
@@ -848,7 +848,7 @@ if ($env:NG_PHYS) {{
     }}
 }}
 
-# 3. Remove ONLY CatAWG-added temporary ActiveStore routes from external VPN and restore its original priority metric
+# 3. Remove ONLY KotAWG-added temporary ActiveStore routes from external VPN and restore its original priority metric
 $vpnActive = $false
 $vpnDiag = 'none'
 if ($env:NG_VPN) {{
@@ -931,8 +931,8 @@ Write-Output "RESTORED|BOUNCED=$bounced|VPN=$vpnDiag"
     return False, f"Предупреждение при восстановлении маршрутов/DNS: {out}"
 
 
-def cleanup_stale_tun_routes(device_name: str = "CatAWG") -> tuple[bool, list[str]]:
-    """Remove any leftover Windows IPv4/IPv6 routes bound to CatAWG and any stale NRPT shield after an abnormal exit."""
+def cleanup_stale_tun_routes(device_name: str = "KotAWG") -> tuple[bool, list[str]]:
+    """Remove any leftover Windows IPv4/IPv6 routes bound to KotAWG and any stale NRPT shield after an abnormal exit."""
     messages: list[str] = []
     if sys.platform != "win32":
         return True, messages

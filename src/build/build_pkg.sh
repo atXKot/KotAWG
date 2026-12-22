@@ -3,17 +3,17 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-PYTHON_BIN="${PYTHON_BIN:-/tmp/catawg_mac_venv/bin/python}"
-PYINSTALLER_BIN="${PYINSTALLER_BIN:-/tmp/catawg_mac_venv/bin/pyinstaller}"
-STAGE_DIR="/tmp/catawg_mac_build"
+PYTHON_BIN="${PYTHON_BIN:-/tmp/kotawg_mac_venv/bin/python}"
+PYINSTALLER_BIN="${PYINSTALLER_BIN:-/tmp/kotawg_mac_venv/bin/pyinstaller}"
+STAGE_DIR="/tmp/kotawg_mac_build"
 DIST_OUT="$PROJECT_DIR/dist"
-APP_VERSION="1.03"
-PKG_NAME="CatAWG_${APP_VERSION}_macOS_arm64.pkg"
+APP_VERSION="1.0"
+PKG_NAME="KotAWG_${APP_VERSION}_macOS_arm64.pkg"
 
 echo "==> [1/5] Generating macOS .icns icon..."
 QT_QPA_PLATFORM=offscreen "$PYTHON_BIN" "$PROJECT_DIR/build/generate_icon_mac.py"
 
-echo "==> [2/5] Building CatAWG.app (Apple Silicon arm64) with PyInstaller..."
+echo "==> [2/5] Building KotAWG.app (Apple Silicon arm64) with PyInstaller..."
 rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR/work" "$STAGE_DIR/dist" "$STAGE_DIR/pyi_cache" "$STAGE_DIR/pkgroot/Applications" "$DIST_OUT"
 export PYINSTALLER_CONFIG_DIR="$STAGE_DIR/pyi_cache"
@@ -23,16 +23,16 @@ export PYINSTALLER_CONFIG_DIR="$STAGE_DIR/pyi_cache"
     --clean \
     --workpath "$STAGE_DIR/work" \
     --distpath "$STAGE_DIR/dist" \
-    "$PROJECT_DIR/build/catawg_macos.spec"
+    "$PROJECT_DIR/build/kotawg_macos.spec"
 
-APP_BUNDLE="$STAGE_DIR/dist/CatAWG.app"
+APP_BUNDLE="$STAGE_DIR/dist/KotAWG.app"
 if [ ! -d "$APP_BUNDLE" ]; then
-    echo "ERROR: CatAWG.app was not created!" >&2
+    echo "ERROR: KotAWG.app was not created!" >&2
     exit 1
 fi
 
 echo "==> [3/5] Ensuring executable permissions and ad-hoc signing for Apple Silicon..."
-chmod +x "$APP_BUNDLE/Contents/MacOS/CatAWG"
+chmod +x "$APP_BUNDLE/Contents/MacOS/KotAWG"
 if [ -f "$APP_BUNDLE/Contents/Frameworks/assets/bin/mihomo" ]; then
     chmod +x "$APP_BUNDLE/Contents/Frameworks/assets/bin/mihomo"
 fi
@@ -44,33 +44,33 @@ fi
 /usr/bin/codesign --verify --deep --strict "$APP_BUNDLE"
 
 echo "==> [4/5] Building macOS .pkg installer (arm64-only + LaunchDaemon helper)..."
-ditto "$APP_BUNDLE" "$STAGE_DIR/pkgroot/Applications/CatAWG.app"
+ditto "$APP_BUNDLE" "$STAGE_DIR/pkgroot/Applications/KotAWG.app"
 
 mkdir -p "$STAGE_DIR/scripts"
 cat > "$STAGE_DIR/scripts/postinstall" <<'POSTEOF'
 #!/usr/bin/env bash
 set -u
 
-LOG_FILE="/var/log/catawg_install.log"
+LOG_FILE="/var/log/kotawg_install.log"
 exec >>"$LOG_FILE" 2>&1
-echo "=== CatAWG postinstall $(date) ==="
+echo "=== KotAWG postinstall $(date) ==="
 
-PLIST_PATH="/Library/LaunchDaemons/com.catawg.helper.plist"
-APP_PATH="/Applications/CatAWG.app"
-APP_BIN="${APP_PATH}/Contents/MacOS/CatAWG"
+PLIST_PATH="/Library/LaunchDaemons/com.kotawg.helper.plist"
+APP_PATH="/Applications/KotAWG.app"
+APP_BIN="${APP_PATH}/Contents/MacOS/KotAWG"
 
 # Strip quarantine attributes so LaunchDaemon & app start cleanly
 /usr/bin/xattr -dr com.apple.quarantine "$APP_PATH" 2>/dev/null || true
 
 # Cleanly bootout previous helper and wait for launchd to finish teardown
-/bin/launchctl bootout system/com.catawg.helper 2>/dev/null || true
+/bin/launchctl bootout system/com.kotawg.helper 2>/dev/null || true
 for _ in 1 2 3 4 5 6; do
-    if ! /bin/launchctl print system/com.catawg.helper >/dev/null 2>&1; then
+    if ! /bin/launchctl print system/com.kotawg.helper >/dev/null 2>&1; then
         break
     fi
     /bin/sleep 0.5
 done
-/bin/rm -f /var/run/catawg_helper.sock
+/bin/rm -f /var/run/kotawg_helper.sock
 
 cat > "$PLIST_PATH" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -78,20 +78,20 @@ cat > "$PLIST_PATH" <<EOF
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.catawg.helper</string>
+    <string>com.kotawg.helper</string>
     <key>ProgramArguments</key>
     <array>
         <string>${APP_BIN}</string>
-        <string>--catawg-daemon</string>
+        <string>--kotawg-daemon</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
     <true/>
     <key>StandardErrorPath</key>
-    <string>/var/log/catawg_helper.log</string>
+    <string>/var/log/kotawg_helper.log</string>
     <key>StandardOutPath</key>
-    <string>/var/log/catawg_helper.log</string>
+    <string>/var/log/kotawg_helper.log</string>
 </dict>
 </plist>
 EOF
@@ -100,11 +100,11 @@ EOF
 /usr/sbin/chown root:wheel "$PLIST_PATH"
 /bin/chmod 644 "$PLIST_PATH"
 
-/bin/launchctl enable system/com.catawg.helper 2>/dev/null || true
+/bin/launchctl enable system/com.kotawg.helper 2>/dev/null || true
 
 BOOTSTRAPPED=0
 for attempt in 1 2 3; do
-    echo "Bootstrapping com.catawg.helper (attempt ${attempt})..."
+    echo "Bootstrapping com.kotawg.helper (attempt ${attempt})..."
     if /bin/launchctl bootstrap system "$PLIST_PATH"; then
         BOOTSTRAPPED=1
         break
@@ -117,11 +117,11 @@ if [ "$BOOTSTRAPPED" -eq 0 ]; then
     /bin/launchctl load -w "$PLIST_PATH" || true
 fi
 
-/bin/launchctl kickstart -kp system/com.catawg.helper 2>/dev/null || true
+/bin/launchctl kickstart -kp system/com.kotawg.helper 2>/dev/null || true
 
 for _ in 1 2 3 4 5 6; do
-    if [ -S /var/run/catawg_helper.sock ]; then
-        echo "SUCCESS: /var/run/catawg_helper.sock is active!"
+    if [ -S /var/run/kotawg_helper.sock ]; then
+        echo "SUCCESS: /var/run/kotawg_helper.sock is active!"
         break
     fi
     /bin/sleep 0.5
@@ -134,28 +134,28 @@ chmod +x "$STAGE_DIR/scripts/postinstall"
 /usr/bin/pkgbuild \
     --root "$STAGE_DIR/pkgroot" \
     --scripts "$STAGE_DIR/scripts" \
-    --identifier "com.catawg.gateway" \
+    --identifier "com.kotawg.gateway" \
     --version "$APP_VERSION" \
     --install-location "/" \
-    "$STAGE_DIR/CatAWG-component.pkg"
+    "$STAGE_DIR/KotAWG-component.pkg"
 
 cat > "$STAGE_DIR/distribution.xml" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
-    <title>CatAWG ${APP_VERSION} (Apple Silicon)</title>
-    <organization>com.catawg</organization>
+    <title>KotAWG ${APP_VERSION} (Apple Silicon)</title>
+    <organization>com.kotawg</organization>
     <domains enable_localSystem="true" enable_anywhere="false" enable_currentUserHome="false"/>
     <options customize="never" require-scripts="false" hostArchitectures="arm64"/>
     <choices-outline>
         <line choice="default">
-            <line choice="com.catawg.gateway"/>
+            <line choice="com.kotawg.gateway"/>
         </line>
     </choices-outline>
     <choice id="default"/>
-    <choice id="com.catawg.gateway" visible="false">
-        <pkg-ref id="com.catawg.gateway"/>
+    <choice id="com.kotawg.gateway" visible="false">
+        <pkg-ref id="com.kotawg.gateway"/>
     </choice>
-    <pkg-ref id="com.catawg.gateway" version="${APP_VERSION}" onConclusion="none">CatAWG-component.pkg</pkg-ref>
+    <pkg-ref id="com.kotawg.gateway" version="${APP_VERSION}" onConclusion="none">KotAWG-component.pkg</pkg-ref>
 </installer-gui-script>
 EOF
 

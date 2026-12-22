@@ -1,1 +1,1 @@
-"""Application pages for CatAWG navigation stack."""
+"""Application pages for KotAWG navigation stack."""

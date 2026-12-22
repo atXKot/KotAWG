@@ -42,11 +42,11 @@ def _resolve_app_data_dir_cached(override: str) -> Path:
 
     if getattr(sys, "frozen", False):
         if sys.platform == "darwin":
-            base = _resolve_real_user_home() / "Library" / "Application Support" / "CatAWG"
+            base = _resolve_real_user_home() / "Library" / "Application Support" / "KotAWG"
         else:
             exe_dir = Path(sys.executable).resolve().parent
             local_app = os.environ.get("LOCALAPPDATA") or os.environ.get("TEMP", ".")
-            base = Path(local_app) / "CatAWG" if local_app else exe_dir / "data"
+            base = Path(local_app) / "KotAWG" if local_app else exe_dir / "data"
     else:
         base = Path(__file__).resolve().parent.parent / "data"
     base.mkdir(parents=True, exist_ok=True)
@@ -63,7 +63,7 @@ def get_privileged_bin_dir() -> Path:
     """Return binary directory for updated mihomo core (cached)."""
     if sys.platform == "darwin":
         if os.geteuid() == 0:
-            candidate = Path("/Library/Application Support/CatAWG/bin")
+            candidate = Path("/Library/Application Support/KotAWG/bin")
             if _is_writable_dir(candidate):
                 return candidate
         app_bin = get_app_data_dir() / "bin"
@@ -101,7 +101,7 @@ def setup_logging(level: int = logging.INFO) -> logging.Logger:
     """Configure root logger for console and size-bounded rotating file output (max 3x5 MB)."""
     log_dir = get_app_data_dir() / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
-    log_file = log_dir / "catawg.log"
+    log_file = log_dir / "kotawg.log"
 
     formatter = logging.Formatter(
         fmt="%(asctime)s [%(levelname)s] %(name)s: %(message)s",

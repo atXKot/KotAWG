@@ -29,7 +29,7 @@ _ADAPTER_CACHE_TTL: float = 2.0
 # names like "Fortuna" or "NetTuning" are never misclassified.
 VIRTUAL_ADAPTER_KEYWORDS: tuple[str, ...] = (
     "wintun",
-    "catawg",
+    "kotawg",
     "wireguard",
     "amnezia",
     "clash",
@@ -64,7 +64,7 @@ VIRTUAL_ADAPTER_KEYWORDS: tuple[str, ...] = (
 
 _SHORT_VIRTUAL_TOKEN_RE = re.compile(r"(?<![a-z0-9])(tun|vpn)(?![a-z0-9])")
 
-# Keywords identifying external VPN client adapters that CatAWG can intercept & split
+# Keywords identifying external VPN client adapters that KotAWG can intercept & split
 EXTERNAL_VPN_KEYWORDS: tuple[str, ...] = (
     "amnezia",
     "awg",
@@ -182,7 +182,7 @@ def _is_virtual_name(name: str, description: str) -> bool:
     return bool(_SHORT_VIRTUAL_TOKEN_RE.search(combined))
 
 
-def _is_external_vpn_name(name: str, description: str, own_tun_name: str = "CatAWG") -> bool:
+def _is_external_vpn_name(name: str, description: str, own_tun_name: str = "KotAWG") -> bool:
     if name.strip().lower() == own_tun_name.strip().lower():
         return False
     combined = f"{name} {description}".lower()
@@ -242,7 +242,7 @@ def _run_powershell_json(
         return None
 
 
-def _list_adapters_psutil_fallback(own_tun_name: str = "CatAWG") -> list[NetworkAdapterInfo]:
+def _list_adapters_psutil_fallback(own_tun_name: str = "KotAWG") -> list[NetworkAdapterInfo]:
     adapters: list[NetworkAdapterInfo] = []
     addrs = psutil.net_if_addrs()
     stats = psutil.net_if_stats()
@@ -273,7 +273,7 @@ def _list_adapters_psutil_fallback(own_tun_name: str = "CatAWG") -> list[Network
 
 
 def list_network_adapters(
-    own_tun_name: str = "CatAWG",
+    own_tun_name: str = "KotAWG",
     force_refresh: bool = False,
 ) -> list[NetworkAdapterInfo]:
     """Enumerate all Windows network adapters with short TTL caching (prevents repeated PowerShell spawns)."""
@@ -365,7 +365,7 @@ def list_physical_adapters() -> list[NetworkAdapterInfo]:
     return [a for a in list_network_adapters() if a.is_physical]
 
 
-def list_external_vpn_adapters(own_tun_name: str = "CatAWG") -> list[NetworkAdapterInfo]:
+def list_external_vpn_adapters(own_tun_name: str = "KotAWG") -> list[NetworkAdapterInfo]:
     """Return all currently UP external VPN client adapters (AmneziaVPN, WireGuard, Outline, etc.)."""
     vpns = [
         a
@@ -393,7 +393,7 @@ def list_external_vpn_adapters(own_tun_name: str = "CatAWG") -> list[NetworkAdap
 
 def detect_active_external_vpn(
     preferred_name: str = "AUTO",
-    own_tun_name: str = "CatAWG",
+    own_tun_name: str = "KotAWG",
 ) -> Optional[NetworkAdapterInfo]:
     """Return the active external VPN adapter (e.g. AmneziaVPN) ready to be intercepted."""
     vpns = list_external_vpn_adapters(own_tun_name)
@@ -469,7 +469,7 @@ def detect_vpn_process_endpoints() -> list[str]:
         "sslocal",
         "awg",
     )
-    own_proc_keywords = ("mihomo", "netgate", "catawg")
+    own_proc_keywords = ("mihomo", "netgate", "kotawg")
     cgnat_net = ipaddress.ip_network("100.64.0.0/10")
     fakeip_net = ipaddress.ip_network("198.18.0.0/15")
 
@@ -537,7 +537,7 @@ def detect_vpn_process_endpoints() -> list[str]:
     return endpoints
 
 
-def is_tun_adapter_present(device_name: str = "CatAWG") -> bool:
+def is_tun_adapter_present(device_name: str = "KotAWG") -> bool:
     """Return True if the specified virtual TUN adapter currently exists in Windows."""
     target = device_name.lower()
     for name in psutil.net_if_addrs().keys():

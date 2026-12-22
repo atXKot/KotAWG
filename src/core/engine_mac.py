@@ -157,7 +157,7 @@ class GatewayEngine:
         """Locate the macOS arm64 mihomo binary in trusted application or root-owned directories."""
         bin_name = "mihomo"
         candidates = [
-            Path("/Library/Application Support/CatAWG/bin") / bin_name,
+            Path("/Library/Application Support/KotAWG/bin") / bin_name,
             get_executable_dir() / "assets" / "bin" / bin_name,
             get_project_root() / "assets" / "bin" / bin_name,
             get_executable_dir() / bin_name,
@@ -377,10 +377,10 @@ class GatewayEngine:
 
     def _build_supervisor_command(self, session_dir: Path) -> str:
         if getattr(sys, "frozen", False):
-            parts = [sys.executable, "--catawg-supervisor", str(session_dir)]
+            parts = [sys.executable, "--kotawg-supervisor", str(session_dir)]
         else:
             main_py = str(get_project_root() / "main.py")
-            parts = [sys.executable, main_py, "--catawg-supervisor", str(session_dir)]
+            parts = [sys.executable, main_py, "--kotawg-supervisor", str(session_dir)]
         return " ".join(shlex.quote(p) for p in parts) + " >/dev/null 2>&1 &"
 
     def _tail_supervisor_log(self, log_path: Path) -> None:
@@ -445,7 +445,7 @@ class GatewayEngine:
             return {}
 
     def start(self, app_config: AppConfig) -> tuple[bool, str]:
-        """Start CatAWG dispatcher on macOS Apple Silicon (uses native privileged supervisor when non-root)."""
+        """Start KotAWG dispatcher on macOS Apple Silicon (uses native privileged supervisor when non-root)."""
         with self._lock:
             if self._state in (GatewayState.RUNNING, GatewayState.STARTING):
                 return True, "Шлюз уже запущен."
@@ -522,7 +522,7 @@ class GatewayEngine:
                         # Zero-password native macOS LaunchDaemon path!
                         self._using_daemon = True
                         self._using_supervisor = False
-                        self._emit_log("INFO", "Запуск ядра Mihomo и utun через системную службу CatAWG (без запроса пароля)...")
+                        self._emit_log("INFO", "Запуск ядра Mihomo и utun через системную службу KotAWG (без запроса пароля)...")
                         resp = call_helper_daemon({"action": "START", "session": session_payload}, timeout=20.0)
                         if self._stop_event.is_set():
                             call_helper_daemon({"action": "STOP"}, timeout=10.0)
@@ -530,7 +530,7 @@ class GatewayEngine:
                             raise _StartupCancelledError("Запуск отменён пользователем.")
                         if not resp or not resp.get("ok"):
                             self._using_daemon = False
-                            err_msg = (resp or {}).get("error") or "Системная служба CatAWG не ответила."
+                            err_msg = (resp or {}).get("error") or "Системная служба KotAWG не ответила."
                             raise RuntimeError(str(err_msg))
                         route_msg = str(resp.get("route_msg") or "")
                         if route_msg:
@@ -696,7 +696,7 @@ class GatewayEngine:
                 )
                 self._emit_log(
                     "INFO",
-                    f"Шлюз CatAWG запущен (Mihomo {ver_str}, TUN {TUN_DEVICE_NAME}{ext_txt}).",
+                    f"Шлюз KotAWG запущен (Mihomo {ver_str}, TUN {TUN_DEVICE_NAME}{ext_txt}).",
                 )
                 return True, f"Шлюз запущен (Mihomo {ver_str})"
 

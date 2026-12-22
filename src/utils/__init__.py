@@ -1,1 +1,1 @@
-"""System utilities for CatAWG Windows 11 gateway."""
+"""System utilities for KotAWG Windows 11 gateway."""

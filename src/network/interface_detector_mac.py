@@ -47,7 +47,7 @@ _MAC_VIRTUAL_PREFIXES: tuple[str, ...] = (
 
 VIRTUAL_ADAPTER_KEYWORDS: tuple[str, ...] = (
     "wintun",
-    "catawg",
+    "kotawg",
     "wireguard",
     "amnezia",
     "clash",
@@ -162,7 +162,7 @@ def _is_virtual_name(name: str, description: str) -> bool:
 
 
 def _is_external_vpn_name(name: str, description: str, own_tun_name: str = "utun19") -> bool:
-    if name.strip().lower() in (own_tun_name.strip().lower(), "catawg"):
+    if name.strip().lower() in (own_tun_name.strip().lower(), "kotawg"):
         return False
     low_name = name.lower()
     if low_name.startswith(("utun", "wg", "tun", "ppp", "ipsec")):
@@ -566,7 +566,7 @@ def detect_vpn_process_endpoints() -> list[str]:
         "sslocal",
         "awg",
     )
-    own_proc_keywords = ("mihomo", "netgate", "catawg")
+    own_proc_keywords = ("mihomo", "netgate", "kotawg")
     cgnat_net = ipaddress.ip_network("100.64.0.0/10")
     fakeip_net = ipaddress.ip_network("198.18.0.0/15")
 

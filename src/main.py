@@ -1,4 +1,4 @@
-"""CatAWG entry point — macOS Apple Silicon Single-TUN AmneziaVPN Split-Tunneling Gateway (v1.01)."""
+"""KotAWG entry point — macOS Apple Silicon Single-TUN AmneziaVPN Split-Tunneling Gateway (v1.0)."""
 
 from __future__ import annotations
 
@@ -8,13 +8,13 @@ import signal
 import sys
 
 # Fast-path headless entry points for macOS privileged LaunchDaemon / supervisor (zero Qt overhead)
-if "--catawg-daemon" in sys.argv:
+if "--kotawg-daemon" in sys.argv:
     from core.mac_privileged_supervisor import run_daemon
 
     raise SystemExit(run_daemon())
 
-if "--catawg-supervisor" in sys.argv:
-    _idx = sys.argv.index("--catawg-supervisor")
+if "--kotawg-supervisor" in sys.argv:
+    _idx = sys.argv.index("--kotawg-supervisor")
     if _idx + 1 < len(sys.argv):
         from core.mac_privileged_supervisor import run_supervisor
 
@@ -72,7 +72,7 @@ class NoWheelControlFilter(QObject):
 
 def main() -> int:
     logger = setup_logging()
-    logger.info("Starting CatAWG v1.03...")
+    logger.info("Starting KotAWG v1.0...")
 
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
@@ -87,8 +87,8 @@ def main() -> int:
     else:
         app_font.setHintingPreference(QFont.HintingPreference.PreferDefaultHinting)
     app.setFont(app_font)
-    app.setApplicationName("CatAWG")
-    app.setOrganizationName("CatAWG")
+    app.setApplicationName("KotAWG")
+    app.setOrganizationName("KotAWG")
     app.setQuitOnLastWindowClosed(False)
 
     wheel_filter = NoWheelControlFilter(app)

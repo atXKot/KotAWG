@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Builds standalone CatAWG.exe for Windows 11 with UAC Administrator manifest.
+    Builds standalone KotAWG.exe for Windows 11 with UAC Administrator manifest.
 .PARAMETER Engine
     Packager to use: 'pyinstaller' (default, fast) or 'nuitka' (native C compilation).
 .EXAMPLE
@@ -16,7 +16,7 @@ $ErrorActionPreference = "Stop"
 $ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Set-Location $ProjectRoot
 
-Write-Host "=== CatAWG Windows 11 Build Script ($Engine) ===" -ForegroundColor Cyan
+Write-Host "=== KotAWG Windows 11 Build Script ($Engine) ===" -ForegroundColor Cyan
 
 # 1. Check required Mihomo assets
 $mihomoPath = Join-Path $ProjectRoot "assets\bin\mihomo.exe"
@@ -40,9 +40,9 @@ python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 
 if ($Engine -eq "pyinstaller") {
-    Write-Host "Сборка автономного CatAWG.exe через PyInstaller..." -ForegroundColor Green
+    Write-Host "Сборка автономного KotAWG.exe через PyInstaller..." -ForegroundColor Green
     python -m PyInstaller --clean --noconfirm "build\netgate.spec"
-    $outputExe = Join-Path $ProjectRoot "dist\CatAWG.exe"
+    $outputExe = Join-Path $ProjectRoot "dist\KotAWG.exe"
     Write-Host "`nГотово! Автономный файл: $outputExe" -ForegroundColor Green
 }
 else {
@@ -57,10 +57,10 @@ else {
         "--windows-uac-admin",
         "--enable-plugin=pyside6",
         "--output-dir=dist",
-        "--output-filename=CatAWG.exe",
+        "--output-filename=KotAWG.exe",
         "--include-data-dir=assets=assets",
         "main.py"
     )
     python @nuitkaArgs
-    Write-Host "`nГотово! Автономный файл: $(Join-Path $ProjectRoot 'dist\CatAWG.exe')" -ForegroundColor Green
+    Write-Host "`nГотово! Автономный файл: $(Join-Path $ProjectRoot 'dist\KotAWG.exe')" -ForegroundColor Green
 }

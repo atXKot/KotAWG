@@ -48,9 +48,9 @@ def relaunch_as_admin(extra_args: Optional[list[str]] = None) -> bool:
 
 
 class SingleInstanceGuard:
-    """Prevent launching multiple CatAWG instances concurrently on Windows."""
+    """Prevent launching multiple KotAWG instances concurrently on Windows."""
 
-    def __init__(self, mutex_name: str = "Global\\CatAWGGatewaySingletonMutex") -> None:
+    def __init__(self, mutex_name: str = "Global\\KotAWGGatewaySingletonMutex") -> None:
         self._mutex_name = mutex_name
         self._handle: Optional[int] = None
         self._kernel32 = None

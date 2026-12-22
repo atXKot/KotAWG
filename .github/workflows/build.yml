@@ -1,4 +1,4 @@
-name: Build CatAWG (Windows & macOS)
+name: Build KotAWG (Windows & macOS)
 
 on:
   push:
@@ -27,8 +27,8 @@ jobs:
       - name: Upload Windows Installer Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CatAWG_1.03_Windows_x64
-          path: "src/dist/CatAWG_1.03_Windows_x64.exe"
+          name: KotAWG_1.0_Windows_x64
+          path: "src/dist/KotAWG_1.0_Windows_x64.exe"
 
   build-macos:
     runs-on: macos-15
@@ -43,9 +43,9 @@ jobs:
 
       - name: Create venv and install dependencies
         run: |
-          python3 -m venv /tmp/catawg_mac_venv
-          /tmp/catawg_mac_venv/bin/pip install --upgrade pip
-          /tmp/catawg_mac_venv/bin/pip install -r "src/requirements.txt"
+          python3 -m venv /tmp/kotawg_mac_venv
+          /tmp/kotawg_mac_venv/bin/pip install --upgrade pip
+          /tmp/kotawg_mac_venv/bin/pip install -r "src/requirements.txt"
 
       - name: Download Mihomo (darwin-arm64) and GeoIP/GeoSite if missing
         run: |
@@ -70,17 +70,17 @@ jobs:
       - name: Run unit tests (macOS)
         run: |
           cd src
-          /tmp/catawg_mac_venv/bin/python -m unittest discover -s tests -t . -p "test_*.py" -v
+          /tmp/kotawg_mac_venv/bin/python -m unittest discover -s tests -t . -p "test_*.py" -v
 
       - name: Build macOS .pkg installer
         run: |
           chmod +x "src/build/build_pkg.sh"
-          PYTHON_BIN=/tmp/catawg_mac_venv/bin/python \
-          PYINSTALLER_BIN=/tmp/catawg_mac_venv/bin/pyinstaller \
+          PYTHON_BIN=/tmp/kotawg_mac_venv/bin/python \
+          PYINSTALLER_BIN=/tmp/kotawg_mac_venv/bin/pyinstaller \
           bash "src/build/build_pkg.sh"
 
       - name: Upload macOS Installer Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CatAWG_1.03_macOS_arm64
-          path: "src/dist/CatAWG_*.pkg"
+          name: KotAWG_1.0_macOS_arm64
+          path: "src/dist/KotAWG_*.pkg"

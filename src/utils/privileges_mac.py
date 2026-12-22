@@ -47,7 +47,7 @@ def relaunch_as_admin(extra_args: Optional[list[str]] = None) -> bool:
     shell_cmd = " ".join(shlex.quote(p) for p in cmd_parts) + " >/dev/null 2>&1 &"
     apple_script = (
         f'do shell script "{_escape_applescript_string(shell_cmd)}" '
-        'with administrator privileges with prompt "CatAWG требует права администратора для управления виртуальным интерфейсом (utun) и маршрутами."'
+        'with administrator privileges with prompt "KotAWG требует права администратора для управления виртуальным интерфейсом (utun) и маршрутами."'
     )
     try:
         proc = subprocess.run(
@@ -74,7 +74,7 @@ def run_privileged_shell(shell_command: str, prompt: str = "") -> tuple[bool, st
         return proc.returncode == 0, out
 
     prompt_txt = prompt or (
-        "CatAWG требует права администратора для запуска ядра Mihomo, создания utun и настройки маршрутов."
+        "KotAWG требует права администратора для запуска ядра Mihomo, создания utun и настройки маршрутов."
     )
     apple_script = (
         f'do shell script "{_escape_applescript_string(shell_command)}" '
@@ -96,12 +96,12 @@ def run_privileged_shell(shell_command: str, prompt: str = "") -> tuple[bool, st
 
 
 class SingleInstanceGuard:
-    """Prevent launching multiple CatAWG instances concurrently on macOS using POSIX flock."""
+    """Prevent launching multiple KotAWG instances concurrently on macOS using POSIX flock."""
 
-    def __init__(self, mutex_name: str = "catawg.lock") -> None:
+    def __init__(self, mutex_name: str = "kotawg.lock") -> None:
         self._lock_name = mutex_name.replace("\\", "_").replace("/", "_")
         if not self._lock_name.endswith(".lock"):
-            self._lock_name = "catawg.lock"
+            self._lock_name = "kotawg.lock"
         self._lock_path: Path = get_app_data_dir() / self._lock_name
         self._fp: Optional[IO[str]] = None
         self.already_running = False

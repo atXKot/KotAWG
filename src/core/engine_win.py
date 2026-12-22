@@ -351,7 +351,7 @@ class GatewayEngine:
         )
 
     def start(self, app_config: AppConfig) -> tuple[bool, str]:
-        """Start CatAWG dispatcher with automatic port-conflict avoidance and transactional route rollback."""
+        """Start KotAWG dispatcher with automatic port-conflict avoidance and transactional route rollback."""
         with self._lock:
             if self._state in (GatewayState.RUNNING, GatewayState.STARTING):
                 return True, "Шлюз уже запущен."
@@ -364,7 +364,7 @@ class GatewayEngine:
                 self._state = GatewayState.ERROR
                 msg = (
                     "Требуются права администратора Windows для создания виртуального "
-                    "TUN-интерфейса (CatAWG) и разделения маршрутов."
+                    "TUN-интерфейса (KotAWG) и разделения маршрутов."
                 )
                 self.last_error = msg
                 self._emit_log("ERROR", msg)
@@ -384,7 +384,7 @@ class GatewayEngine:
             routes_modified = False
             try:
                 if is_tun_adapter_present(TUN_DEVICE_NAME):
-                    self._emit_log("WARNING", "Найден остаточный адаптер CatAWG — выполняю очистку маршрутов...")
+                    self._emit_log("WARNING", "Найден остаточный адаптер KotAWG — выполняю очистку маршрутов...")
                     cleanup_stale_tun_routes(TUN_DEVICE_NAME)
 
                 has_geodata = self._sync_runtime_assets(mihomo_bin)
@@ -532,7 +532,7 @@ class GatewayEngine:
                 )
                 self._emit_log(
                     "INFO",
-                    f"Шлюз CatAWG запущен (Mihomo {ver_str}, TUN {TUN_DEVICE_NAME}{ext_txt}).",
+                    f"Шлюз KotAWG запущен (Mihomo {ver_str}, TUN {TUN_DEVICE_NAME}{ext_txt}).",
                 )
                 return True, f"Шлюз запущен (Mihomo {ver_str})"
 
@@ -641,7 +641,7 @@ class GatewayEngine:
             return False, "Ошибка hot-reload — перезапустите шлюз."
 
     def stop(self) -> tuple[bool, str]:
-        """Cancel any in-flight start/reload, Acquire engine lock properly, tear down CatAWG, and restore routes/DNS."""
+        """Cancel any in-flight start/reload, Acquire engine lock properly, tear down KotAWG, and restore routes/DNS."""
         # Signal any running start()/hot_reload() loop to abort immediately so we acquire _lock fast and race-free!
         self._stop_event.set()
         with self._lock:
@@ -652,7 +652,7 @@ class GatewayEngine:
             self._state = GatewayState.STOPPING
             self._emit_log("INFO", "Выполняется корректная остановка шлюза (Graceful Shutdown)...")
 
-            # 1. Remove NRPT DNS shield FIRST so Windows Dnscache never queries a closing CatAWG
+            # 1. Remove NRPT DNS shield FIRST so Windows Dnscache never queries a closing KotAWG
             remove_nrpt_dns_shield()
 
             # 2. Flush active connections and cleanly disable TUN inside Mihomo (native sing-tun Close!)
@@ -679,7 +679,7 @@ class GatewayEngine:
             self._process = None
             self._release_job()
 
-            # 4. Guarantee no orphaned child mihomo.exe keeps CatAWG alive (target exact PID first)
+            # 4. Guarantee no orphaned child mihomo.exe keeps KotAWG alive (target exact PID first)
             if is_tun_adapter_present(TUN_DEVICE_NAME) and sys.platform == "win32":
                 taskkill_exe = str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe")
                 kill_cmd = (

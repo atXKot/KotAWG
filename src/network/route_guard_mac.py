@@ -22,7 +22,7 @@ logger = logging.getLogger("netgate.route_guard")
 INTERCEPT_VPN_METRIC = 500
 NETGATE_TUN_METRIC = 1
 SHIELD_HIJACK_DNS = "198.19.0.2"
-NRPT_SHIELD_COMMENT = "CatAWG_DNS_Shield"
+NRPT_SHIELD_COMMENT = "KotAWG_DNS_Shield"
 
 _SAFE_IFACE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")
 
@@ -474,7 +474,7 @@ def restore_intercept_metrics(
     fallback_phys_name: str = "",
     fallback_phys_gateway: str = "",
 ) -> tuple[bool, str]:
-    """Restore macOS DNS servers and delete temporary CatAWG routes cleanly."""
+    """Restore macOS DNS servers and delete temporary KotAWG routes cleanly."""
     if sys.platform != "darwin":
         return True, ""
 
@@ -500,7 +500,7 @@ def restore_intercept_metrics(
         servers = [str(x) for x in orig_dns] if isinstance(orig_dns, list) else []
         dns_restored = _set_service_dns_servers(svc, servers)
 
-    # 2. Remove temporary -ifscope routes added by CatAWG
+    # 2. Remove temporary -ifscope routes added by KotAWG
     clean_phys = _sanitize_iface(str(data.get("physical_adapter_name") or fallback_phys_name or ""))
     clean_vpn = _sanitize_iface(str(data.get("external_vpn_name") or fallback_vpn_name or ""))
     if clean_phys and data.get("added_ifscope_phys"):
@@ -513,7 +513,7 @@ def restore_intercept_metrics(
     saved_tun_routes = data.get("tun_routes") if isinstance(data.get("tun_routes"), list) else []
     _delete_tun_routes(tun_name, saved_tun_routes)
 
-    # 3. Remove CatAWG-added /32 physical endpoint routes
+    # 3. Remove KotAWG-added /32 physical endpoint routes
     added_eps = _sanitize_ipv4_cidrs(
         data.get("added_phys_endpoints") if isinstance(data.get("added_phys_endpoints"), list) else [],
         only_slash32=True,
@@ -522,7 +522,7 @@ def restore_intercept_metrics(
         ip_str = ep.split("/", 1)[0]
         _run_root_cmd(["/sbin/route", "-n", "delete", "-host", ip_str])
 
-    # 4. Remove CatAWG-added VPN internal DNS routes
+    # 4. Remove KotAWG-added VPN internal DNS routes
     vpn_dns_pfxs = _sanitize_ipv4_cidrs(
         data.get("vpn_dns_prefixes") if isinstance(data.get("vpn_dns_prefixes"), list) else []
     )

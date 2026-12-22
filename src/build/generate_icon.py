@@ -1,4 +1,4 @@
-"""Generate a crisp multi-resolution Windows .ico file (16/32/48/64/128/256 px) for CatAWG (ginger cat in peace cap)."""
+"""Generate a crisp multi-resolution Windows .ico file (16/32/48/64/128/256 px) for KotAWG (ginger cat in peace cap)."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ def write_ico(output_path: Path) -> None:
 def main() -> int:
     app = QGuiApplication(sys.argv)
     _ = app
-    out = ROOT / "assets" / "icons" / "catawg.ico"
+    out = ROOT / "assets" / "icons" / "kotawg.ico"
     write_ico(out)
     print(f"Generated icon: {out}")
     return 0

@@ -27,55 +27,6 @@ from ui.theme import ThemePalette, paint_paw_emblem
 from utils.i18n import tr
 
 
-class _UpdateCheckWorker(QThread):
-    """Checks GitHub releases/latest for a newer CatAWG version."""
-
-    result_ready = Signal(str, str, str)  # latest_tag, release_url, asset_download_url
-    error_occurred = Signal(str)
-
-    def run(self) -> None:
-        try:
-            req = urllib.request.Request(
-                "https://github.com/CatGix/CatAWG/releases/latest",
-                headers={"User-Agent": "CatAWG-Updater"},
-            )
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                final_url = resp.geturl()
-            tag = ""
-            if "/releases/tag/" in final_url:
-                tag = final_url.rsplit("/releases/tag/", 1)[-1].strip("/")
-            html_url = final_url if tag else "https://github.com/CatGix/CatAWG/releases"
-            self.result_ready.emit(tag, html_url, "")
-        except Exception as exc:
-            self.error_occurred.emit(str(exc))
-
-
-class _UpdateDownloadWorker(QThread):
-    """Downloads the release asset to a temporary file."""
-
-    download_ready = Signal(str)  # local_file_path
-    error_occurred = Signal(str)
-
-    def __init__(self, url: str, filename: str, parent=None) -> None:
-        super().__init__(parent)
-        self._url = url
-        self._filename = filename
-
-    def run(self) -> None:
-        try:
-            target = os.path.join(tempfile.gettempdir(), self._filename)
-            req = urllib.request.Request(self._url, headers={"User-Agent": "CatAWG-Updater"})
-            with urllib.request.urlopen(req, timeout=60) as resp, open(target, "wb") as out:
-                while True:
-                    chunk = resp.read(65536)
-                    if not chunk:
-                        break
-                    out.write(chunk)
-            self.download_ready.emit(target)
-        except Exception as exc:
-            self.error_occurred.emit(str(exc))
-
-
 class BigCatLogoWidget(QWidget):
     """Large high-resolution signature logo of the main ginger cat with its blue peace-sign cap."""
 
@@ -379,7 +330,7 @@ class BigCatLogoWidget(QWidget):
 
 
 class AboutPage(QWidget):
-    """About / Справка page: large ginger cat mascot emblem + bold 'CAT AWG' logo lockup + version & description."""
+    """About / Справка page: large ginger cat mascot emblem + bold 'KOT AWG' logo lockup + version & description."""
 
     def __init__(self, palette: ThemePalette, parent=None) -> None:
         super().__init__(parent)
@@ -406,7 +357,7 @@ class AboutPage(QWidget):
         root.addWidget(self._logo, 0, Qt.AlignmentFlag.AlignHCenter)
 
         # Bold tracked mascot wordmark (inspired by clean emblem + tracked title lockup)
-        self._wordmark_lbl = QLabel("CatAWG")
+        self._wordmark_lbl = QLabel("KotAWG")
         self._wordmark_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         root.addWidget(self._wordmark_lbl, 0, Qt.AlignmentFlag.AlignHCenter)
 
@@ -414,14 +365,10 @@ class AboutPage(QWidget):
         self._version_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         root.addWidget(self._version_lbl, 0, Qt.AlignmentFlag.AlignHCenter)
 
-        self._check_updates_btn = QPushButton("Проверить обновления")
-        self._check_updates_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._update_url: str | None = None
-        self._downloaded_path: str | None = None
-        self._update_worker: _UpdateCheckWorker | None = None
-        self._download_worker: _UpdateDownloadWorker | None = None
-        self._check_updates_btn.clicked.connect(self._on_update_btn_clicked)
-        root.addWidget(self._check_updates_btn, 0, Qt.AlignmentFlag.AlignHCenter)
+        self._company_lbl = QLabel()
+        self._company_lbl.setTextFormat(Qt.TextFormat.RichText)
+        self._company_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        root.addWidget(self._company_lbl, 0, Qt.AlignmentFlag.AlignHCenter)
 
         root.addSpacing(8)
 
@@ -444,9 +391,9 @@ class AboutPage(QWidget):
         self._github_btn = QPushButton()
         self._github_btn.setFixedSize(36, 36)
         self._github_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._github_btn.setToolTip("https://github.com/CatGix/CatAWG")
+        self._github_btn.setToolTip("https://github.com/CatGix/KotAWG")
         self._github_btn.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl("https://github.com/CatGix/CatAWG"))
+            lambda: QDesktopServices.openUrl(QUrl("https://github.com/CatGix/KotAWG"))
         )
         links_row.addWidget(self._github_btn)
 
@@ -492,7 +439,7 @@ class AboutPage(QWidget):
         path.moveTo(12.0, 2.0)
         path.cubicTo(6.48, 2.0, 2.0, 6.48, 2.0, 12.0)
         path.cubicTo(2.0, 16.42, 4.87, 20.17, 8.84, 21.5)
-        path.cubicTo(9.34, 21.58, 9.52, 21.28, 9.52, 21.02)
+        path.cubicTo(9.34, 21.58, 9.52, 21.28, 9.52, 21.0)
         path.cubicTo(9.52, 20.79, 9.51, 20.17, 9.51, 19.35)
         path.cubicTo(6.73, 19.95, 6.14, 18.01, 6.14, 18.01)
         path.cubicTo(5.68, 16.86, 5.03, 16.55, 5.03, 16.55)
@@ -511,7 +458,7 @@ class AboutPage(QWidget):
         path.cubicTo(17.99, 9.51, 18.38, 10.4, 18.38, 11.5)
         path.cubicTo(18.38, 15.36, 16.04, 16.21, 13.81, 16.45)
         path.cubicTo(14.17, 16.76, 14.49, 17.37, 14.49, 18.31)
-        path.cubicTo(14.49, 19.65, 14.48, 20.73, 14.48, 21.02)
+        path.cubicTo(14.49, 19.65, 14.48, 20.73, 14.48, 21.0)
         path.cubicTo(14.48, 21.28, 14.66, 21.59, 15.17, 21.5)
         path.cubicTo(19.14, 20.17, 22.0, 16.42, 22.0, 12.0)
         path.cubicTo(22.0, 6.48, 17.52, 2.0, 12.0, 2.0)
@@ -553,120 +500,8 @@ class AboutPage(QWidget):
         painter.end()
         return QIcon(pixmap)
 
-    def _on_update_btn_clicked(self) -> None:
-        if self._downloaded_path:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(self._downloaded_path))
-            return
-        if self._update_url:
-            QDesktopServices.openUrl(QUrl(self._update_url))
-            return
-        if (self._update_worker is not None and self._update_worker.isRunning()) or (
-            self._download_worker is not None and self._download_worker.isRunning()
-        ):
-            return
-        from utils.i18n import get_language
-        en = get_language() == "en"
-        self._check_updates_btn.setEnabled(False)
-        self._check_updates_btn.setToolTip("")
-        self._check_updates_btn.setText("Checking..." if en else "Проверка...")
-        worker = _UpdateCheckWorker(self)
-        worker.result_ready.connect(self._on_update_result)
-        worker.error_occurred.connect(self._on_update_error)
-        worker.finished.connect(worker.deleteLater)
-        self._update_worker = worker
-        worker.start()
-
-    @staticmethod
-    def _parse_ver(v: str) -> tuple[int, ...]:
-        cleaned = v.lstrip("vV").strip()
-        parts = []
-        for p in cleaned.split("."):
-            digits = "".join(ch for ch in p if ch.isdigit())
-            parts.append(int(digits) if digits else 0)
-        return tuple(parts)
-
-    def _set_install_btn_style(self, text: str) -> None:
-        self._check_updates_btn.setText(text)
-        self._check_updates_btn.setStyleSheet(
-            f"""
-            QPushButton {{
-                font-size: 13px;
-                font-weight: 700;
-                color: #FFFFFF;
-                background: {self._palette.accent};
-                border: 1px solid {self._palette.accent};
-                border-radius: 8px;
-                padding: 6px 16px;
-            }}
-            QPushButton:hover {{
-                opacity: 0.9;
-            }}
-            """
-        )
-
-    def _on_update_result(self, tag: str, html_url: str, asset_url: str) -> None:
-        from utils.i18n import get_language
-        en = get_language() == "en"
-        self._update_worker = None
-        current_ver = self._parse_ver("1.03")
-        latest_ver = self._parse_ver(tag)
-        if tag and latest_ver > current_ver:
-            if asset_url:
-                self._check_updates_btn.setText("Downloading..." if en else "Идёт скачивание...")
-                filename = os.path.basename(asset_url.split("?")[0]) or f"CatAWG_{tag}.exe"
-                dl = _UpdateDownloadWorker(asset_url, filename, self)
-                dl.download_ready.connect(lambda path: self._on_download_ready(tag, path))
-                dl.error_occurred.connect(lambda err: self._on_download_error(tag, html_url, err))
-                dl.finished.connect(dl.deleteLater)
-                self._download_worker = dl
-                dl.start()
-            else:
-                self._update_url = html_url
-                self._check_updates_btn.setEnabled(True)
-                self._set_install_btn_style(
-                    f"Install update ({tag})" if en else f"Установить обновление ({tag})"
-                )
-        else:
-            self._update_url = None
-            self._downloaded_path = None
-            self._check_updates_btn.setEnabled(True)
-            self._check_updates_btn.setText("No new versions" if en else "Новых версий нет")
-
-    def _on_download_ready(self, tag: str, path: str) -> None:
-        from utils.i18n import get_language
-        en = get_language() == "en"
-        self._download_worker = None
-        self._downloaded_path = path
-        self._check_updates_btn.setEnabled(True)
-        self._set_install_btn_style(
-            f"Install update ({tag})" if en else f"Установить обновление ({tag})"
-        )
-
-    def _on_download_error(self, tag: str, html_url: str, err: str) -> None:
-        from utils.i18n import get_language
-        en = get_language() == "en"
-        self._download_worker = None
-        self._update_url = html_url
-        self._check_updates_btn.setEnabled(True)
-        self._check_updates_btn.setToolTip(err)
-        self._set_install_btn_style(
-            f"Install update ({tag})" if en else f"Установить обновление ({tag})"
-        )
-
-    def _on_update_error(self, err: str) -> None:
-        from utils.i18n import get_language
-        en = get_language() == "en"
-        self._update_worker = None
-        self._check_updates_btn.setEnabled(True)
-        self._check_updates_btn.setToolTip(err)
-        self._check_updates_btn.setText("Check error" if en else "Ошибка проверки")
-
     def retranslate_ui(self) -> None:
-        from utils.i18n import get_language
-        en = get_language() == "en"
         self._version_lbl.setText(tr("about_version"))
-        if not self._update_url:
-            self._check_updates_btn.setText("Check for updates" if en else "Проверить обновления")
         self._desc_lbl.setText(tr("about_desc"))
 
     def apply_theme(self, palette: ThemePalette) -> None:
@@ -678,21 +513,21 @@ class AboutPage(QWidget):
         self._version_lbl.setStyleSheet(
             f"font-size: 17px; font-weight: 600; letter-spacing: 1.5px; color: {palette.accent};"
         )
-        self._check_updates_btn.setStyleSheet(
+        self._company_lbl.setText(
+            f"<span style='color:{palette.text_secondary}; font-weight:500;'>by </span>"
+            f"<span style='color:{palette.text_secondary}; font-weight:600;'>at</span>"
+            f"<span style='color:{palette.accent}; font-weight:900; font-size:15px;'>X</span>"
+            f"<span style='color:{palette.text_primary}; font-weight:800;'>Kot</span>"
+        )
+        self._company_lbl.setStyleSheet(
             f"""
-            QPushButton {{
-                font-size: 13px;
-                font-weight: 600;
-                color: {palette.text_secondary};
-                background: transparent;
-                border: 1px solid {palette.text_secondary};
-                border-radius: 8px;
-                padding: 5px 14px;
-            }}
-            QPushButton:hover {{
-                color: {palette.accent};
-                border-color: {palette.accent};
-                background: rgba(128, 128, 128, 0.10);
+            QLabel {{
+                font-size: 14px;
+                letter-spacing: 1.2px;
+                padding: 4px 14px;
+                border-radius: 999px;
+                background-color: {palette.bg_card_alt};
+                border: 1px solid {palette.border_subtle};
             }}
             """
         )

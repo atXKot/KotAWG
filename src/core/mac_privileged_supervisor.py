@@ -1,4 +1,4 @@
-"""Privileged macOS daemon & supervisor for CatAWG: zero-prompt LaunchDaemon + crash-safe Mihomo/utun/DNS manager."""
+"""Privileged macOS daemon & supervisor for KotAWG: zero-prompt LaunchDaemon + crash-safe Mihomo/utun/DNS manager."""
 
 from __future__ import annotations
 
@@ -20,15 +20,15 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-HELPER_SOCKET_PATH = "/var/run/catawg_helper.sock"
+HELPER_SOCKET_PATH = "/var/run/kotawg_helper.sock"
 MAX_IPC_PAYLOAD_BYTES = 64 * 1024
 _SAFE_TUN_RE = re.compile(r"^utun[0-9]{1,3}$")
 
 
 def _allowed_binary_roots() -> tuple[Path, ...]:
     roots = [
-        Path("/Applications/CatAWG.app").resolve(),
-        Path("/Library/Application Support/CatAWG/bin").resolve(),
+        Path("/Applications/KotAWG.app").resolve(),
+        Path("/Library/Application Support/KotAWG/bin").resolve(),
     ]
     if not getattr(sys, "frozen", False):
         roots.append(Path(__file__).resolve().parent.parent)
@@ -175,7 +175,7 @@ class _ManagedMihomoSession:
             data_dir = str(session.get("data_dir") or "").strip()
             if data_dir:
                 safe_data_dir = _validate_safe_session_path(data_dir, expected_name="")
-                if safe_data_dir.name not in ("CatAWG", "data"):
+                if safe_data_dir.name not in ("KotAWG", "data"):
                     raise PermissionError(f"Недоверенный каталог данных: {safe_data_dir}")
                 os.environ["CATAWG_DATA_DIR"] = str(safe_data_dir)
 
@@ -449,7 +449,7 @@ def _configure_socket_permissions(sock_path: str) -> None:
 
 
 def run_daemon() -> int:
-    """Root LaunchDaemon entry point (`--catawg-daemon`) serving `/var/run/catawg_helper.sock` with zero idle wakeups."""
+    """Root LaunchDaemon entry point (`--kotawg-daemon`) serving `/var/run/kotawg_helper.sock` with zero idle wakeups."""
     sock_path = Path(HELPER_SOCKET_PATH)
     if sock_path.exists():
         try:
@@ -486,7 +486,7 @@ def run_daemon() -> int:
     sel = selectors.DefaultSelector()
     sel.register(server, selectors.EVENT_READ, data="accept")
     sel.register(wake_r, selectors.EVENT_READ, data="wake")
-    print(f"CatAWG helper daemon listening on {HELPER_SOCKET_PATH} (pid={os.getpid()})", flush=True)
+    print(f"KotAWG helper daemon listening on {HELPER_SOCKET_PATH} (pid={os.getpid()})", flush=True)
 
     try:
         while not shutdown_evt.is_set():
@@ -545,7 +545,7 @@ def run_daemon() -> int:
 
 
 def run_supervisor(session_dir_str: str) -> int:
-    """Fallback one-shot privileged supervisor (`--catawg-supervisor <session_dir>`) when LaunchDaemon is absent."""
+    """Fallback one-shot privileged supervisor (`--kotawg-supervisor <session_dir>`) when LaunchDaemon is absent."""
     session_dir = Path(session_dir_str).resolve()
     session_file = session_dir / "session.json"
     status_file = session_dir / "status.json"

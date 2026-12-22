@@ -179,7 +179,7 @@ AI_VPN_PROCESSES: list[str] = _AI_VPN_PROCESSES_MAC if sys.platform == "darwin" 
 
 
 def build_doh_block_rules() -> list[str]:
-    """Reject third-party browser DoH/DoT so 100% of DNS queries go through CatAWG -> AmneziaVPN."""
+    """Reject third-party browser DoH/DoT so 100% of DNS queries go through KotAWG -> AmneziaVPN."""
     rules = [f"DOMAIN,{dom},REJECT" for dom in BROWSER_DOH_BLOCK_DOMAINS]
     rules.append("DST-PORT,853,REJECT")
     return rules
@@ -196,7 +196,7 @@ def build_ai_vpn_rules(vpn_target: str = "TUNNEL-1", has_geodata: bool = True) -
     return rules
 
 
-# External VPN client executables that MUST bypass CatAWG directly to the physical adapter (Anti-Loop, OS-filtered).
+# External VPN client executables that MUST bypass KotAWG directly to the physical adapter (Anti-Loop, OS-filtered).
 _EXTERNAL_VPN_PROCESSES_WIN: list[str] = [
     "AmneziaVPN.exe",
     "AmneziaVPN-service.exe",

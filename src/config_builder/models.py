@@ -1,4 +1,4 @@
-"""Data models for CatAWG 3-mode routing, rules, and application configuration."""
+"""Data models for KotAWG 3-mode routing, rules, and application configuration."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ MAX_LIST_ENTRIES = 100
 
 
 class RoutingMode(str, Enum):
-    """Three core operating modes for CatAWG."""
+    """Three core operating modes for KotAWG."""
 
     SPLIT_RU_VPN = "SPLIT_RU_VPN"  # Режим 1: RU -> физ. адаптер, зарубежный -> AmneziaVPN
     ALL_VPN = "ALL_VPN"            # Режим 2: Всё через AmneziaVPN (кроме LAN и Anti-Loop)
@@ -69,7 +69,7 @@ class RoutingMode(str, Enum):
 
 
 class StreamType(str, Enum):
-    """Traffic streams managed by CatAWG."""
+    """Traffic streams managed by KotAWG."""
 
     DIRECT = "DIRECT"
     TUNNEL_1 = "TUNNEL-1"
@@ -321,7 +321,7 @@ class RoutingList:
 
 @dataclass
 class AppConfig:
-    """Persistent configuration state of CatAWG."""
+    """Persistent configuration state of KotAWG."""
 
     routing_mode: RoutingMode = RoutingMode.SPLIT_RU_VPN
     tunnel_1_id: Optional[str] = None
@@ -359,7 +359,6 @@ class AppConfig:
     geoip_url: str = DEFAULT_GEOIP_URL
     geosite_url: str = DEFAULT_GEOSITE_URL
     last_core_check_ts: float = 0.0
-    last_app_check_ts: float = 0.0
     last_geo_check_ts: float = 0.0
 
     def get_profile(self, profile_id: Optional[str]) -> Optional[TunnelProfile]:
@@ -424,7 +423,6 @@ class AppConfig:
             "geoip_url": self.geoip_url,
             "geosite_url": self.geosite_url,
             "last_core_check_ts": self.last_core_check_ts,
-            "last_app_check_ts": self.last_app_check_ts,
             "last_geo_check_ts": self.last_geo_check_ts,
         }
 
@@ -522,6 +520,5 @@ class AppConfig:
             geoip_url=str(data.get("geoip_url", DEFAULT_GEOIP_URL) or DEFAULT_GEOIP_URL),
             geosite_url=str(data.get("geosite_url", DEFAULT_GEOSITE_URL) or DEFAULT_GEOSITE_URL),
             last_core_check_ts=_safe_float(data.get("last_core_check_ts", 0.0), 0.0),
-            last_app_check_ts=_safe_float(data.get("last_app_check_ts", 0.0), 0.0),
             last_geo_check_ts=_safe_float(data.get("last_geo_check_ts", 0.0), 0.0),
         )

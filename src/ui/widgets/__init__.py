@@ -1,1 +1,1 @@
-"""Reusable WinUI-inspired widgets for CatAWG."""
+"""Reusable WinUI-inspired widgets for KotAWG."""

@@ -1,6 +1,6 @@
-# CatAWG
+# KotAWG
 
-**CatAWG** — простая, но мощная open-source программа для маршрутизации трафика вместе с клиентом AmneziaVPN. Помогает избежать утечек DNS при работе с нейросетями. Работает на протоколах AWG и VLESS. Основана на движке [mihomo](https://github.com/MetaCubeX/mihomo).
+**KotAWG** — простая, но мощная open-source программа для маршрутизации трафика вместе с клиентом AmneziaVPN. Помогает избежать утечек DNS при работе с нейросетями. Работает на протоколах AWG и VLESS. Основана на движке [mihomo](https://github.com/MetaCubeX/mihomo).
 
 Основная задача программы — избавить от ручной настройки разделения трафика между RU и VPN, задать свои маршруты. 
 
@@ -9,8 +9,8 @@
 - 🔓 **Open-source** — полностью открытый исходный код.
 
 <p align="center">
-  <img width="45%" alt="CatAWG" src="https://github.com/user-attachments/assets/f85714b0-f8e2-4389-a694-27e235f2af2a" />
-  <img width="45%" alt="CatAWG 2" src="https://github.com/user-attachments/assets/56329e81-8127-4e4a-88ac-69965149db8c" />
+  <img width="45%" alt="KotAWG" src="https://github.com/user-attachments/assets/f85714b0-f8e2-4389-a694-27e235f2af2a" />
+  <img width="45%" alt="KotAWG 2" src="https://github.com/user-attachments/assets/56329e81-8127-4e4a-88ac-69965149db8c" />
 </p>
 
 
@@ -45,17 +45,17 @@
 ---
 
 ### Установка и запуск
-1. Скачать [CatAWG на GitHub](https://github.com/olegek123/CatAWG/releases).
+1. Скачать [KotAWG на GitHub](https://github.com/olegek123/KotAWG/releases).
 2. Установить программу. Так как у неё нет платного сертификата подписи кода, Windows SmartScreen может показать предупреждение о «неизвестном разработчике» — нажмите **«Подробнее» → «Выполнить в любом случае»**.
 3. Запустить AmneziaVPN, подключиться к серверу и выключить **Kill Switch**.
-4. Открыть CatAWG, выбрать нужный режим работы и нажать на котика.
+4. Открыть KotAWG, выбрать нужный режим работы и нажать на котика.
 
 ---
 
 ### Инструкция для маршрутизации
 
 <p align="center">
-  <img width="850" alt="CatAWG — Маршрутизация" src="https://github.com/user-attachments/assets/a63d52d1-527c-4b26-8a5d-1edf9331d43f" />
+  <img width="850" alt="KotAWG — Маршрутизация" src="https://github.com/user-attachments/assets/a63d52d1-527c-4b26-8a5d-1edf9331d43f" />
 </p>
 
 1. Создать список.
@@ -66,4 +66,4 @@
 ---
 
 > [!TIP]
-> **Нравится CatAWG?** Самый простой способ поддержать проект — нажать на звёздочку **⭐** в верхней части страницы.
+> **Нравится KotAWG?** Самый простой способ поддержать проект — нажать на звёздочку **⭐** в верхней части страницы.

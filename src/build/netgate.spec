@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller specification for CatAWG standalone Windows 11 executable with UAC manifest."""
+"""PyInstaller specification for KotAWG standalone Windows 11 executable with UAC manifest."""
 
 from pathlib import Path
 
@@ -90,7 +90,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="CatAWG",
+    name="KotAWG",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

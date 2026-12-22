@@ -186,7 +186,7 @@ class MihomoApiClient:
         return None
 
     def reload_config(self, config_path: Path) -> bool:
-        """Hot-reload runtime_config.yaml without tearing down CatAWG."""
+        """Hot-reload runtime_config.yaml without tearing down KotAWG."""
         base, headers = self._endpoint_and_headers()
         try:
             resp = self._get_session().put(
@@ -230,7 +230,7 @@ class MihomoApiClient:
             return False
 
     def disable_tun(self, timeout: float = 1.2) -> bool:
-        """Cleanly close CatAWG inside Mihomo (sing-tun Close) before stopping the process."""
+        """Cleanly close KotAWG inside Mihomo (sing-tun Close) before stopping the process."""
         base, headers = self._endpoint_and_headers()
         try:
             resp = self._get_session().patch(

@@ -1,1 +1,1 @@
-"""Unit test suite for CatAWG."""
+"""Unit test suite for KotAWG."""

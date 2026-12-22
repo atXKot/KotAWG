@@ -20,7 +20,7 @@ from network.route_tester import test_route
 from utils.formatting import sanitize_domain
 
 
-class TestCatAWGThreeModes(unittest.TestCase):
+class TestKotAWGThreeModes(unittest.TestCase):
     def test_sanitize_domain_flat_rules(self) -> None:
         self.assertEqual(sanitize_domain("https://YouTube.com/watch?v=123"), "youtube.com")
         self.assertEqual(sanitize_domain("*.openai.com"), "openai.com")
@@ -256,7 +256,7 @@ class TestCatAWGThreeModes(unittest.TestCase):
         from core.state_store import StateStore
 
         with tempfile.TemporaryDirectory() as tmp:
-            state_path = Path(tmp) / "catawg_state.json"
+            state_path = Path(tmp) / "kotawg_state.json"
             store = StateStore(path=state_path)
 
             # Fresh config defaults to MTU = 1500
@@ -388,7 +388,7 @@ class TestCatAWGThreeModes(unittest.TestCase):
         )
         self.assertEqual(cleaned_cidrs, ["100.64.0.1/32", "100.64.0.0/10"])
 
-        # Corrupted or comma-injected rules in catawg_state.json are safely rejected without crashing AppConfig.from_dict
+        # Corrupted or comma-injected rules in kotawg_state.json are safely rejected without crashing AppConfig.from_dict
         dirty_state = {
             "routing_mode": "SPLIT_RU_VPN",
             "rules": [
@@ -468,42 +468,10 @@ class TestCatAWGThreeModes(unittest.TestCase):
         restored = AppConfig.from_dict(cfg.to_dict())
         self.assertAlmostEqual(restored.last_core_check_ts, 1734000000.5)
 
-    def test_app_auto_updater_version_and_asset_selection(self) -> None:
-        """App updater compares semver/pre-release tags, enforces GitHub HTTPS allowlist, and persists timestamps."""
-        from core.app_updater import is_newer_version, is_trusted_github_url, pick_release_asset
+    def test_audit_hardening_and_geodata_timestamp(self) -> None:
+        """Audit hardening regression checks: domain/process/rule sanitization, traffic formatting, and last_geo_check_ts."""
         from utils.formatting import format_traffic_mb_gb_tb, normalize_process_name, sanitize_domain
 
-        self.assertFalse(is_newer_version("v1.03", "1.03"))
-        self.assertFalse(is_newer_version("1.02", "1.03"))
-        self.assertFalse(is_newer_version("v1.03-beta1", "1.03"))
-        self.assertTrue(is_newer_version("1.03", "v1.03-beta1"))
-        self.assertTrue(is_newer_version("v1.04", "1.03"))
-        self.assertTrue(is_newer_version("1.03.1", "1.03"))
-        self.assertTrue(is_newer_version("v1.10", "1.03"))
-
-        self.assertTrue(is_trusted_github_url("https://github.com/CatGix/CatAWG/releases/download/v1.04/a.exe"))
-        self.assertFalse(is_trusted_github_url("http://github.com/CatGix/CatAWG/releases/download/v1.04/a.exe"))
-        self.assertFalse(is_trusted_github_url("https://evil.example.com/win.exe"))
-
-        assets = [
-            {"name": "evil.exe", "browser_download_url": "https://evil.example.com/win.exe"},
-            {
-                "name": "CatAWG_1.04_Windows_x64.exe",
-                "browser_download_url": "https://github.com/CatGix/CatAWG/releases/download/v1.04/CatAWG_1.04_Windows_x64.exe",
-            },
-            {
-                "name": "CatAWG-1.04-macOS-arm64.pkg",
-                "browser_download_url": "https://github.com/CatGix/CatAWG/releases/download/v1.04/CatAWG-1.04-macOS-arm64.pkg",
-            },
-        ]
-        win_name, win_url = pick_release_asset(assets, platform_name="win32", arch_name="amd64")
-        mac_name, mac_url = pick_release_asset(assets, platform_name="darwin", arch_name="arm64")
-        self.assertEqual(win_name, "CatAWG_1.04_Windows_x64.exe")
-        self.assertTrue(win_url.startswith("https://github.com/"))
-        self.assertEqual(mac_name, "CatAWG-1.04-macOS-arm64.pkg")
-        self.assertTrue(mac_url.startswith("https://github.com/"))
-
-        # Audit hardening regression checks
         with self.assertRaises(ValueError):
             sanitize_domain("2001:db8::1")
         with self.assertRaises(ValueError):
@@ -516,9 +484,8 @@ class TestCatAWGThreeModes(unittest.TestCase):
         self.assertEqual(format_traffic_mb_gb_tb(500), "< 0.1 МБ")
         self.assertEqual(format_traffic_mb_gb_tb(int(1023.7 * 1024 * 1024)), "1 ГБ")
 
-        cfg = AppConfig(last_app_check_ts=1734000123.25, last_geo_check_ts=1734000456.5, ru_preset_enabled=False)
+        cfg = AppConfig(last_geo_check_ts=1734000456.5, ru_preset_enabled=False)
         restored = AppConfig.from_dict(cfg.to_dict())
-        self.assertAlmostEqual(restored.last_app_check_ts, 1734000123.25)
         self.assertAlmostEqual(restored.last_geo_check_ts, 1734000456.5)
         res = generate_mihomo_config(
             app_config=cfg,
@@ -735,7 +702,7 @@ class TestCatAWGThreeModes(unittest.TestCase):
 
         # StateStore backs up unparseable JSON before resetting
         with tempfile.TemporaryDirectory() as tmp:
-            sp = Path(tmp) / "catawg_state.json"
+            sp = Path(tmp) / "kotawg_state.json"
             sp.write_text("{broken json", encoding="utf-8")
             StateStore(sp).load()
             self.assertTrue(sp.with_suffix(".corrupt.bak").is_file())

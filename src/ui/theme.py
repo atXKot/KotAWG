@@ -222,7 +222,7 @@ class AmbientGlowShell(QWidget):
             top_glow.setColorAt(1.0, QColor(0, 0, 0, 0))
             painter.fillRect(logical_rect, top_glow)
 
-            right_glow = QRadialGradient(QPointF(w * 1.02, h * 0.30), max(w, h) * 0.46)
+            right_glow = QRadialGradient(QPointF(w * 1.0, h * 0.30), max(w, h) * 0.46)
             right_glow.setColorAt(0.0, QColor(255, 159, 67, 46))
             right_glow.setColorAt(0.5, QColor(249, 115, 22, 16))
             right_glow.setColorAt(1.0, QColor(0, 0, 0, 0))
@@ -607,7 +607,7 @@ def paint_paw_emblem(painter: QPainter, center: QPointF, radius: float, color: Q
 
 
 def paint_cat_cap_icon(painter: QPainter, size: float, active: bool = False) -> None:
-    """Render the CatAWG tuxedo cat in a straight blue paw-print cap onto a frameless dark squircle (Amnezia-style)."""
+    """Render the KotAWG tuxedo cat in a straight blue paw-print cap onto a frameless dark squircle (Amnezia-style)."""
     s = float(size)
     cx = s * 0.50
     cy = s * 0.50
@@ -727,7 +727,7 @@ _APP_ICON_CACHE: dict[bool, QIcon] = {}
 
 
 def build_app_icon(active: bool = False) -> QIcon:
-    """Render and cache a crisp HiDPI CatAWG icon (ginger cat in blue peace-sign cap) for window, taskbar & tray."""
+    """Render and cache a crisp HiDPI KotAWG icon (ginger cat in blue peace-sign cap) for window, taskbar & tray."""
     key = bool(active)
     cached = _APP_ICON_CACHE.get(key)
     if cached is not None:

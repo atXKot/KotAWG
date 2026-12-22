@@ -90,7 +90,7 @@ class CatGatewayCircleButton(QWidget):
         self.setFixedSize(228, 228)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMouseTracking(True)
-        self.setToolTip("CatAWG")
+        self.setToolTip("KotAWG")
 
         self._timer = QTimer(self)
         self._timer.setInterval(50)  # 20 FPS when active & focused; 0 FPS when inactive/minimized/stopped
@@ -1183,7 +1183,7 @@ class GatewayHeroWidget(QWidget):
         self._circle_btn.clicked.connect(self.toggle_clicked.emit)
         root.addWidget(self._circle_btn, 0, Qt.AlignmentFlag.AlignHCenter)
 
-        # Centered status row underneath the circle (no CatAWG pill)
+        # Centered status row underneath the circle (no KotAWG pill)
         status_row = QHBoxLayout()
         status_row.setSpacing(8)
         status_row.setAlignment(Qt.AlignmentFlag.AlignCenter)
