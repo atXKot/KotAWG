@@ -71,7 +71,7 @@ macOS
 ### Настройка маршрутизации
 
 <p align="center">
-  <img width="2112" height="1088" alt="Интерфейс настройки списков маршрутизации KotAWG" src="https://github.com/user-attachments/assets/5e040e2a-2f5a-4f85-b665-f6cdd385a104" />
+<img width="1170" height="851" alt="image" src="https://github.com/user-attachments/assets/4a9d8204-dcc3-4f30-bef3-80cfa2fec73b" />
 </p>
 
 1. Создайте список.
