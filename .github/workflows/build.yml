@@ -84,3 +84,31 @@ jobs:
         with:
           name: KotAWG_1.0_macOS_arm64
           path: "src/dist/KotAWG_*.pkg"
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ build-windows, build-macos ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Windows Installer Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: KotAWG_1.0_Windows_x64
+          path: release-assets
+
+      - name: Download macOS Installer Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: KotAWG_1.0_macOS_arm64
+          path: release-assets
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: KotAWG ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            release-assets/*.exe
+            release-assets/*.pkg
