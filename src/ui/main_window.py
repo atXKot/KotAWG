@@ -356,18 +356,6 @@ class MainWindow(QMainWindow):
         self._theme_combo.currentIndexChanged.connect(self._on_theme_changed)
         self._sb_layout.addWidget(self._theme_combo)
 
-        self._rail_status = QLabel(f"● {tr('status_stopped')}")
-        self._rail_status.setObjectName("MutedLabel")
-        self._rail_status.setWordWrap(True)
-        self._rail_status.setContentsMargins(2, 8, 2, 0)
-        self._sb_layout.addWidget(self._rail_status)
-
-        self._rail_status_dot = QLabel("●")
-        self._rail_status_dot.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._rail_status_dot.setToolTip(tr("status_stopped"))
-        self._rail_status_dot.hide()
-        self._sb_layout.addWidget(self._rail_status_dot)
-
         shell.addWidget(self._sidebar)
 
         # Stacked content pages (4 pages)
@@ -411,7 +399,6 @@ class MainWindow(QMainWindow):
 
         self._routing_page.mode_changed.connect(self._on_routing_mode_changed)
         self._routing_page.config_changed.connect(self._on_config_changed)
-        self._routing_page.reset_routes_requested.connect(self._on_reset_routes_requested)
         self._routing_page.yaml_tab_opened.connect(self._refresh_routing_yaml_tab)
         self._diagnostics_page.preview_config_requested.connect(self._show_config_preview)
         self._diagnostics_page.log_recording_toggled.connect(self._on_log_recording_toggled)
@@ -545,7 +532,6 @@ class MainWindow(QMainWindow):
             self._diagnostics_page.retranslate_ui()
         if hasattr(self._about_page, "retranslate_ui"):
             self._about_page.retranslate_ui()
-        self._update_rail_status(self._engine.state)
         if self._cached_env:
             self._apply_environment_snapshot(self._cached_env)
         if self._engine.state == GatewayState.RUNNING:
@@ -830,6 +816,8 @@ class MainWindow(QMainWindow):
     ) -> None:
         en = get_language() == "en"
         if ok:
+            self._cached_env["core_version"] = ver
+            self._cached_env["core_path"] = path_or_err
             self._dashboard_page.set_core_info(ver, path_or_err)
             status_msg = (
                 f"Core updated to {ver} ({tag})." if en else f"Ядро обновлено до {ver} ({tag})."
@@ -934,24 +922,6 @@ class MainWindow(QMainWindow):
         worker.finished.connect(lambda w=worker: self._clear_worker("_stop_worker", w))
         self._stop_worker = worker
         worker.start()
-
-    def _on_reset_routes_requested(self) -> None:
-        if self._route_reset_worker is not None and self._route_reset_worker.isRunning():
-            return
-        self._routing_page.set_reset_routes_busy(True)
-        running = self._engine.state == GatewayState.RUNNING
-        worker = RouteResetWorker(self._engine, running=running, parent=self)
-        worker.finished_reset.connect(self._on_reset_routes_finished)
-        worker.finished.connect(worker.deleteLater)
-        worker.finished.connect(lambda w=worker: self._clear_worker("_route_reset_worker", w))
-        self._route_reset_worker = worker
-        worker.start()
-
-    def _on_reset_routes_finished(self, ok: bool, message: str) -> None:
-        self._routing_page.set_reset_routes_busy(False)
-        self._diagnostics_page.append_log("INFO" if ok else "WARNING", message)
-        if self._engine.state == GatewayState.RUNNING:
-            self._hot_reload_gateway()
 
     def _on_action_worker_exited(self, worker: QThread) -> None:
         self._clear_worker("_action_worker", worker)
@@ -1063,36 +1033,10 @@ class MainWindow(QMainWindow):
             else:
                 QMessageBox.warning(self, "Применение режима", message)
 
-    def _update_rail_status(self, state: GatewayState) -> None:
-        en = get_language() == "en"
-        mode_short = (
-            self._config.routing_mode.short_label_en
-            if en
-            else self._config.routing_mode.short_label_ru
-        )
-        status_text = {
-            GatewayState.RUNNING: f"● {mode_short}",
-            GatewayState.STARTING: f"● {tr('status_starting')}",
-            GatewayState.STOPPING: f"● {tr('status_stopping')}",
-            GatewayState.ERROR: "● Error" if en else "● Ошибка",
-            GatewayState.STOPPED: f"● {tr('status_stopped')}",
-        }[state]
-        self._rail_status.setText(status_text)
-        dot_colors = {
-            GatewayState.RUNNING: self._palette.success,
-            GatewayState.STARTING: self._palette.warning,
-            GatewayState.STOPPING: self._palette.warning,
-            GatewayState.ERROR: self._palette.danger,
-            GatewayState.STOPPED: self._palette.text_muted,
-        }
-        self._rail_status_dot.setStyleSheet(f"font-size: 16px; color: {dot_colors[state]};")
-        self._rail_status_dot.setToolTip(status_text)
-
     def _set_ui_state(self, state: GatewayState, detail: str = "") -> None:
         self._dashboard_page.set_gateway_state(state, detail)
         self._tray.set_gateway_state(state)
         self.setWindowIcon(build_app_icon(active=(state == GatewayState.RUNNING)))
-        self._update_rail_status(state)
 
     def _start_log_worker(self) -> None:
         if self._engine.state != GatewayState.RUNNING or not self._diagnostics_page.logs_recording_enabled:
@@ -1320,8 +1264,6 @@ class MainWindow(QMainWindow):
             self._lang_combo.hide()
             self._theme_lbl.hide()
             self._theme_combo.hide()
-            self._rail_status.hide()
-            self._rail_status_dot.show()
             self._sidebar_toggle_btn.setToolTip(tr("sidebar_expand"))
             self._sidebar_toggle_btn.setFixedSize(40, 34)
             self._update_sidebar_arrow_icon()
@@ -1337,8 +1279,6 @@ class MainWindow(QMainWindow):
         self._lang_combo.show()
         self._theme_lbl.show()
         self._theme_combo.show()
-        self._rail_status.show()
-        self._rail_status_dot.hide()
         self._sidebar_toggle_btn.setToolTip(tr("sidebar_collapse"))
         self._sidebar_toggle_btn.setFixedSize(34, 34)
         self._update_sidebar_arrow_icon()

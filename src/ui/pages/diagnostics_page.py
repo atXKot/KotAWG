@@ -6,8 +6,8 @@ from collections import deque
 from datetime import datetime
 from typing import Optional
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPixmap, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -81,11 +81,6 @@ class DiagnosticsPage(QWidget):
         self._title_lbl.setWordWrap(True)
         h_col.addWidget(self._title_lbl)
         header.addWidget(h_box)
-
-        self._preview_btn = QPushButton("📄 Просмотр runtime_config.yaml")
-        self._preview_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._preview_btn.clicked.connect(self.preview_config_requested.emit)
-        header.addWidget(self._preview_btn)
         root.addLayout(header)
 
         # Live Core Logs Card
@@ -120,10 +115,11 @@ class DiagnosticsPage(QWidget):
         log_toolbar.addWidget(self._autoscroll_chk)
 
         self._logs_paused = True
-        self._pause_btn = QPushButton("▶")
+        self._pause_btn = QPushButton("")
         self._pause_btn.setCheckable(True)
         self._pause_btn.setChecked(True)
         self._pause_btn.setFixedSize(36, 30)
+        self._pause_btn.setIconSize(QSize(14, 14))
         self._pause_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._pause_btn.toggled.connect(self._on_pause_toggled)
         log_toolbar.addWidget(self._pause_btn)
@@ -161,9 +157,6 @@ class DiagnosticsPage(QWidget):
     def retranslate_ui(self) -> None:
         en = get_language() == "en"
         self._title_lbl.setText("Diagnostics" if en else "Диагностика")
-        self._preview_btn.setText(
-            "📄 View runtime_config.yaml" if en else "📄 Просмотр runtime_config.yaml"
-        )
         self._log_title.setText("Live Mihomo Core Log" if en else "Живой лог ядра Mihomo")
         self._filter_buttons["ALL"].setText("All" if en else "Все")
         self._filter_buttons["ERROR"].setText("Errors" if en else "Ошибки")
@@ -313,22 +306,57 @@ class DiagnosticsPage(QWidget):
         self._refresh_pause_button()
         self.log_recording_toggled.emit(not self._logs_paused)
 
+    @staticmethod
+    def _make_media_icon(kind: str, color: str, size: int = 14) -> QIcon:
+        """Render a crisp high-DPI vector play or pause icon with zero pixelation."""
+        dpr = 4.0
+        px = int(round(size * dpr))
+        pm = QPixmap(px, px)
+        pm.fill(Qt.GlobalColor.transparent)
+        pm.setDevicePixelRatio(dpr)
+
+        painter = QPainter(pm)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(color))
+
+        s = float(size)
+        if kind == "play":
+            path = QPainterPath()
+            # Optically centered rounded-feel play triangle
+            path.moveTo(s * 0.24, s * 0.14)
+            path.lineTo(s * 0.86, s * 0.50)
+            path.lineTo(s * 0.24, s * 0.86)
+            path.closeSubpath()
+            painter.drawPath(path)
+        else:
+            bar_w = s * 0.24
+            bar_h = s * 0.72
+            y = (s - bar_h) / 2.0
+            radius = bar_w * 0.35
+            painter.drawRoundedRect(QRectF(s * 0.18, y, bar_w, bar_h), radius, radius)
+            painter.drawRoundedRect(QRectF(s * 0.58, y, bar_w, bar_h), radius, radius)
+
+        painter.end()
+        return QIcon(pm)
+
     def _refresh_pause_button(self) -> None:
         en = get_language() == "en"
         p = self._palette
+        self._pause_btn.setText("")
         if self._logs_paused:
-            self._pause_btn.setText("▶")
+            self._pause_btn.setIcon(self._make_media_icon("play", p.warning, 14))
             self._pause_btn.setToolTip("Start log recording" if en else "Включить запись логов")
             self._pause_btn.setStyleSheet(
-                f"background-color: {p.warning_bg}; color: {p.warning}; "
-                f"border: 1.5px solid {p.warning}; border-radius: 7px; padding: 0px; font-size: 14px; font-weight: 700;"
+                f"background-color: {p.warning_bg}; border: 1.5px solid {p.warning}; "
+                f"border-radius: 8px; padding: 0px;"
             )
         else:
-            self._pause_btn.setText("⏸")
+            self._pause_btn.setIcon(self._make_media_icon("pause", p.text_primary, 14))
             self._pause_btn.setToolTip("Stop log recording" if en else "Остановить запись логов")
             self._pause_btn.setStyleSheet(
-                f"background-color: {p.bg_card_alt}; color: {p.text_primary}; "
-                f"border: 1px solid {p.border_strong}; border-radius: 7px; padding: 0px; font-size: 14px; font-weight: 700;"
+                f"background-color: {p.bg_card_alt}; border: 1px solid {p.border_strong}; "
+                f"border-radius: 8px; padding: 0px;"
             )
 
     def append_log(self, level: str, message: str) -> None:

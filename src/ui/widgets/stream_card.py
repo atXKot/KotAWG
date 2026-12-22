@@ -73,8 +73,8 @@ class StreamCard(QFrame):
 
         # Title & endpoint subtitle
         titles = {
-            StreamType.DIRECT: "Прямой интернет (RU)",
-            StreamType.TUNNEL_1: "Зарубежный трафик (VPN)",
+            StreamType.DIRECT: "RU",
+            StreamType.TUNNEL_1: "AmneziaVPN",
             StreamType.TUNNEL_2: "Туннель 2",
         }
         self._title = QLabel(titles[stream])
@@ -142,8 +142,8 @@ class StreamCard(QFrame):
     def retranslate_ui(self) -> None:
         en = get_language() == "en"
         titles = {
-            StreamType.DIRECT: "Direct Internet (RU)" if en else "Прямой интернет (RU)",
-            StreamType.TUNNEL_1: "Foreign Traffic (VPN)" if en else "Зарубежный трафик (VPN)",
+            StreamType.DIRECT: "RU",
+            StreamType.TUNNEL_1: "AmneziaVPN",
             StreamType.TUNNEL_2: "Tunnel 2" if en else "Туннель 2",
         }
         self._title.setText(titles[self.stream])

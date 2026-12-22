@@ -79,13 +79,14 @@ def main() -> int:
     )
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
-    base_family = "SF Pro Text" if sys.platform == "darwin" else "Segoe UI"
-    app_font = QFont(base_family, 10)
+    base_family = "SF Pro Text" if sys.platform == "darwin" else "Segoe UI Variable Text"
+    app_font = QFont(base_family)
+    app_font.setPixelSize(14)
     app_font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias | QFont.StyleStrategy.PreferQuality)
     if sys.platform == "darwin":
         app_font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
     else:
-        app_font.setHintingPreference(QFont.HintingPreference.PreferDefaultHinting)
+        app_font.setHintingPreference(QFont.HintingPreference.PreferFullHinting)
     app.setFont(app_font)
     app.setApplicationName("KotAWG")
     app.setOrganizationName("KotAWG")

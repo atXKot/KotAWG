@@ -748,6 +748,39 @@ class CatGatewayCircleButton(QWidget):
         cat_x = cx + shift_x
         cat_y = cy - 12.0 + bob
 
+        # Draw new atXKot tuxedo cat mascot if present in assets/
+        if not hasattr(self, "_mascot_pm"):
+            from utils.logger import get_executable_dir, get_project_root
+            pm = QPixmap()
+            for base in (get_executable_dir(), get_project_root()):
+                for fname in ("atxkot_mascot.png", "atxkot_mascot.jpg", "cat_mascot.png"):
+                    cand = base / "assets" / fname
+                    if cand.is_file():
+                        loaded = QPixmap(str(cand))
+                        if not loaded.isNull():
+                            pm = loaded
+                            break
+                if not pm.isNull():
+                    break
+            self._mascot_pm = pm
+        if not self._mascot_pm.isNull():
+            diam = 92
+            scaled = self._mascot_pm.scaled(
+                diam,
+                diam,
+                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            clip = QPainterPath()
+            clip.addEllipse(QPointF(cat_x, cat_y + 6.0), diam * 0.46, diam * 0.46)
+            painter.save()
+            painter.setClipPath(clip)
+            painter.translate(cat_x, cat_y + 6.0)
+            painter.rotate(head_tilt * 0.45)
+            painter.drawPixmap(QPointF(-scaled.width() / 2.0, -scaled.height() / 2.0), scaled)
+            painter.restore()
+            return
+
         # 1. Fluffy striped ginger tail curling up behind body
         tail_side = -1.0 if lean >= 0 else 1.0
         tail_path = QPainterPath()

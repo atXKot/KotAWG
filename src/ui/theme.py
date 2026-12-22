@@ -64,9 +64,9 @@ DARK_PALETTE = ThemePalette(
     border="rgba(255, 255, 255, 0.09)",
     border_strong="rgba(255, 255, 255, 0.18)",
     border_glint="rgba(255, 255, 255, 0.24)",
-    text_primary="#F1F5F9",
-    text_secondary="#CBD5E1",
-    text_muted="#94A3B8",
+    text_primary="#F8FAFC",
+    text_secondary="#E2E8F0",
+    text_muted="#B0BCCB",
     accent="#FF9F43",
     accent_hover="#FFB366",
     accent_text="#0C0D10",
@@ -93,8 +93,8 @@ LIGHT_PALETTE = ThemePalette(
     border="#DCE2EC",
     border_strong="#C3CDDC",
     border_glint="#FFFFFF",
-    text_primary="#1E293B",
-    text_secondary="#334155",
+    text_primary="#0F172A",
+    text_secondary="#1E293B",
     text_muted="#475569",
     accent="#EA580C",
     accent_hover="#C2410C",
@@ -319,7 +319,7 @@ def build_stylesheet(p: ThemePalette) -> str:
     QMainWindow, QDialog, QMessageBox {{
         background-color: {p.bg_window};
         color: {p.text_primary};
-        font-family: "Segoe UI", "SF Pro Text", sans-serif;
+        font-family: "Segoe UI Variable Text", "Segoe UI", "SF Pro Text", sans-serif;
         font-size: 14px;
         font-weight: 400;
     }}
@@ -332,12 +332,12 @@ def build_stylesheet(p: ThemePalette) -> str:
         color: {p.text_primary};
         border: 1px solid {p.border_strong};
         border-radius: 6px;
-        padding: 4px 8px;
-        font-size: 12px;
+        padding: 5px 9px;
+        font-size: 13px;
     }}
     QWidget {{
         color: {p.text_primary};
-        font-family: "Segoe UI", "SF Pro Text", sans-serif;
+        font-family: "Segoe UI Variable Text", "Segoe UI", "SF Pro Text", sans-serif;
         font-size: 14px;
         font-weight: 400;
     }}
@@ -356,6 +356,7 @@ def build_stylesheet(p: ThemePalette) -> str:
     }}
     QLabel#AppSubtitle {{
         font-size: 13px;
+        font-weight: 500;
         color: {p.text_muted};
     }}
     QLabel#PageTitle {{
@@ -371,6 +372,7 @@ def build_stylesheet(p: ThemePalette) -> str:
     QLabel#MutedLabel {{
         color: {p.text_muted};
         font-size: 13px;
+        font-weight: 500;
     }}
     QPushButton#NavButton {{
         text-align: left;

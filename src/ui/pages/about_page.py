@@ -12,6 +12,8 @@ from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QThread, QTimer, QUrl, S
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
+    QFont,
+    QFontMetrics,
     QIcon,
     QLinearGradient,
     QPainter,
@@ -24,6 +26,37 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from ui.theme import ThemePalette, paint_paw_emblem
+from utils.logger import get_executable_dir, get_project_root
+
+
+def _load_mascot_pixmap() -> QPixmap:
+    """Load the atXKot tuxedo cat mascot pixmap from assets/ if available."""
+    for base in (get_executable_dir(), get_project_root()):
+        for fname in ("atxkot_mascot.png", "atxkot_mascot.jpg", "cat_mascot.png"):
+            candidate = base / "assets" / fname
+            if candidate.is_file():
+                pm = QPixmap(str(candidate))
+                if not pm.isNull():
+                    return pm
+    return QPixmap()
+
+
+def _load_qr_pixmap() -> QPixmap:
+    """Load the CloudTips QR code pixmap from bundled/local assets/."""
+    import sys
+    from pathlib import Path
+
+    bases = []
+    if getattr(sys, "_MEIPASS", None):
+        bases.append(Path(sys._MEIPASS))
+    bases.extend((get_executable_dir(), get_project_root()))
+    for base in bases:
+        candidate = base / "assets" / "tips_qr.png"
+        if candidate.is_file():
+            pm = QPixmap(str(candidate))
+            if not pm.isNull():
+                return pm
+    return QPixmap()
 from utils.i18n import tr
 
 
@@ -129,7 +162,34 @@ class BigCatLogoWidget(QWidget):
         right_glow.setColorAt(1.0, QColor(255, 159, 67, 0))
         painter.fillRect(self.rect(), right_glow)
 
-        # 3. Draw the large signature ginger tabby cat with its blue peace-sign baseball cap (2.05x crisp vector scale!)
+        # 3. Draw the new atXKot tuxedo cat mascot clipped cleanly inside the glowing circle
+        if not hasattr(self, "_mascot_pm"):
+            self._mascot_pm = _load_mascot_pixmap()
+        if not self._mascot_pm.isNull():
+            bob = math.sin(t * 2.2) * 2.0
+            diam = radius * 2.04
+            scaled = self._mascot_pm.scaled(
+                int(diam),
+                int(diam),
+                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            painter.drawPixmap(
+                QPointF(cx - scaled.width() / 2.0, cy - scaled.height() / 2.0 + bob),
+                scaled,
+            )
+            painter.restore()
+            ring_grad = QLinearGradient(cx - radius, cy, cx + radius, cy)
+            ring_grad.setColorAt(0.0, QColor("#34D399"))
+            ring_grad.setColorAt(0.5, QColor("#FFF7ED"))
+            ring_grad.setColorAt(1.0, QColor("#FF9F43"))
+            painter.setPen(QPen(ring_grad, 2.8))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(QPointF(cx, cy), radius, radius)
+            painter.end()
+            return
+
+        # Fallback vector cat if mascot image is not yet copied to assets/
         painter.save()
         bob = math.sin(t * 2.2) * 2.2
         painter.translate(cx, cy + 16.0 + bob)
@@ -329,6 +389,103 @@ class BigCatLogoWidget(QWidget):
         painter.end()
 
 
+class AtXKotLogoWidget(QWidget):
+    """Minimal clickable vector 'atXKot' wordmark (rounded chunky strokes, orange X) opening GitHub."""
+
+    _URL = "https://github.com/atXKot"
+    _SCALE = 1.0  # logical scale factor matching ~38px letter height
+
+    def __init__(self, palette: ThemePalette, parent=None) -> None:
+        super().__init__(parent)
+        self._palette = palette
+        self._hovered = False
+        self.setFixedSize(214, 60)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(self._URL)
+
+    def apply_theme(self, palette: ThemePalette) -> None:
+        self._palette = palette
+        self.update()
+
+    def enterEvent(self, event) -> None:
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            QDesktopServices.openUrl(QUrl(self._URL))
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def paintEvent(self, event) -> None:
+        p = self._palette
+        is_dark = p.name == "dark"
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        # Normalize to a 204 x 56 viewBox centered in the widget
+        scale = min(self.width() / 204.0, self.height() / 56.0)
+        offset_x = (self.width() - 204.0 * scale) / 2.0
+        offset_y = (self.height() - 56.0 * scale) / 2.0
+        painter.translate(offset_x, offset_y)
+        painter.scale(scale, scale)
+
+        base_fg = QColor("#FFFFFF") if is_dark else QColor(p.text_primary)
+        orange = QColor("#FF9238") if self._hovered else QColor("#FF7A18")
+        if self._hovered:
+            base_fg = QColor("#FFE8D4") if is_dark else QColor("#334155")
+
+        sw = 8.4
+        fg_pen = QPen(base_fg, sw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        x_pen = QPen(orange, sw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+
+        # --- "a" (rounded single-story geometric a) ---
+        painter.setPen(fg_pen)
+        painter.drawEllipse(QRectF(12.0, 22.0, 20.5, 22.0))
+        painter.drawLine(QPointF(32.5, 23.0), QPointF(32.5, 43.0))
+
+        # --- "t" (first) ---
+        t1 = QPainterPath()
+        t1.moveTo(52.0, 14.5)
+        t1.lineTo(52.0, 36.5)
+        t1.quadTo(52.0, 43.8, 59.5, 43.2)
+        painter.drawPath(t1)
+        painter.drawLine(QPointF(44.5, 23.0), QPointF(59.5, 23.0))
+
+        # --- "X" (vibrant orange, chunky rounded caps) ---
+        painter.setPen(x_pen)
+        painter.drawLine(QPointF(73.5, 13.5), QPointF(94.5, 43.5))
+        painter.drawLine(QPointF(94.5, 13.5), QPointF(73.5, 43.5))
+
+        # --- "K" ---
+        painter.setPen(fg_pen)
+        painter.drawLine(QPointF(110.5, 13.5), QPointF(110.5, 43.5))
+        painter.drawLine(QPointF(112.0, 29.5), QPointF(129.0, 13.5))
+        painter.drawLine(QPointF(117.5, 25.5), QPointF(130.5, 43.5))
+
+        # --- "o" ---
+        painter.drawEllipse(QRectF(142.5, 22.0, 20.5, 22.0))
+
+        # --- "t" (second) ---
+        t2 = QPainterPath()
+        t2.moveTo(183.5, 14.5)
+        t2.lineTo(183.5, 36.5)
+        t2.quadTo(183.5, 43.8, 191.0, 43.2)
+        painter.drawPath(t2)
+        painter.drawLine(QPointF(176.0, 23.0), QPointF(191.0, 23.0))
+
+        painter.end()
+
+
 class AboutPage(QWidget):
     """About / Справка page: large ginger cat mascot emblem + bold 'KOT AWG' logo lockup + version & description."""
 
@@ -365,28 +522,32 @@ class AboutPage(QWidget):
         self._version_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         root.addWidget(self._version_lbl, 0, Qt.AlignmentFlag.AlignHCenter)
 
-        self._company_lbl = QLabel()
-        self._company_lbl.setTextFormat(Qt.TextFormat.RichText)
-        self._company_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        root.addWidget(self._company_lbl, 0, Qt.AlignmentFlag.AlignHCenter)
+        root.addSpacing(10)
 
-        root.addSpacing(8)
+        cards_container = QWidget()
+        cards_container.setObjectName("PageCanvas")
+        cards_container.setMaximumWidth(840)
+        cards_row = QHBoxLayout(cards_container)
+        cards_row.setContentsMargins(0, 0, 0, 0)
+        cards_row.setSpacing(18)
 
         self._desc_card = QFrame()
         self._desc_card.setObjectName("Card")
-        self._desc_card.setMaximumWidth(640)
+        self._desc_card.setMinimumWidth(360)
         card_layout = QVBoxLayout(self._desc_card)
-        card_layout.setContentsMargins(24, 20, 24, 20)
-        card_layout.setSpacing(8)
+        card_layout.setContentsMargins(26, 22, 26, 22)
+        card_layout.setSpacing(12)
 
         self._desc_lbl = QLabel(tr("about_desc"))
         self._desc_lbl.setWordWrap(True)
         self._desc_lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         card_layout.addWidget(self._desc_lbl)
 
+        card_layout.addStretch()
+
         links_row = QHBoxLayout()
-        links_row.setContentsMargins(0, 0, 0, 0)
-        links_row.setSpacing(8)
+        links_row.setContentsMargins(0, 4, 0, 0)
+        links_row.setSpacing(10)
 
         self._github_btn = QPushButton()
         self._github_btn.setFixedSize(36, 36)
@@ -400,24 +561,70 @@ class AboutPage(QWidget):
         self._tg_btn = QPushButton()
         self._tg_btn.setFixedSize(36, 36)
         self._tg_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._tg_btn.setToolTip("https://t.me/CatGix")
+        self._tg_btn.setToolTip("https://t.me/atXKot")
         self._tg_btn.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl("https://t.me/CatGix"))
+            lambda: QDesktopServices.openUrl(QUrl("https://t.me/atXKot"))
         )
         links_row.addWidget(self._tg_btn)
         links_row.addStretch()
 
         card_layout.addLayout(links_row)
+        cards_row.addWidget(self._desc_card, 3)
 
-        root.addWidget(self._desc_card, 0, Qt.AlignmentFlag.AlignHCenter)
+        self._thanks_card = QFrame()
+        self._thanks_card.setObjectName("Card")
+        self._thanks_card.setFixedWidth(268)
+        thanks_layout = QVBoxLayout(self._thanks_card)
+        thanks_layout.setContentsMargins(20, 20, 20, 20)
+        thanks_layout.setSpacing(10)
+        thanks_layout.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
 
-        root.addSpacing(8)
-        self._company_lbl = QLabel()
-        self._company_lbl.setTextFormat(Qt.TextFormat.RichText)
-        self._company_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        root.addWidget(self._company_lbl, 0, Qt.AlignmentFlag.AlignHCenter)
+        self._thanks_title_lbl = QLabel(tr("about_thanks_title"))
+        self._thanks_title_lbl.setObjectName("SectionTitle")
+        self._thanks_title_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        thanks_layout.addWidget(self._thanks_title_lbl)
 
+        self._qr_frame = QFrame()
+        self._qr_frame.setFixedSize(160, 160)
+        self._qr_frame.setStyleSheet(
+            "background-color: #FFFFFF; border-radius: 14px; border: 1px solid rgba(15, 23, 42, 0.09);"
+        )
+        qr_layout = QVBoxLayout(self._qr_frame)
+        qr_layout.setContentsMargins(6, 6, 6, 6)
+        qr_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self._qr_btn = QPushButton()
+        self._qr_btn.setFixedSize(148, 148)
+        self._qr_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._qr_btn.setToolTip("https://pay.cloudtips.ru/p/85f7ab4d")
+        self._qr_btn.setStyleSheet("QPushButton { background: transparent; border: none; padding: 0; }")
+        qr_pm = _load_qr_pixmap()
+        if not qr_pm.isNull():
+            self._qr_btn.setIcon(
+                QIcon(qr_pm.scaled(148, 148, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            )
+            self._qr_btn.setIconSize(self._qr_btn.size())
+        self._qr_btn.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl("https://pay.cloudtips.ru/p/85f7ab4d"))
+        )
+        qr_layout.addWidget(self._qr_btn)
+        thanks_layout.addWidget(self._qr_frame, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        self._thanks_link_lbl = QLabel()
+        self._thanks_link_lbl.setTextFormat(Qt.TextFormat.RichText)
+        self._thanks_link_lbl.setWordWrap(True)
+        self._thanks_link_lbl.setOpenExternalLinks(True)
+        self._thanks_link_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._thanks_link_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
+        thanks_layout.addWidget(self._thanks_link_lbl)
+
+        cards_row.addWidget(self._thanks_card, 0)
+        root.addWidget(cards_container, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        root.addSpacing(18)
         root.addStretch()
+        self._company_logo = AtXKotLogoWidget(palette, content)
+        root.addWidget(self._company_logo, 0, Qt.AlignmentFlag.AlignHCenter)
 
         scroll.setWidget(content)
         outer.addWidget(scroll)
@@ -503,6 +710,16 @@ class AboutPage(QWidget):
     def retranslate_ui(self) -> None:
         self._version_lbl.setText(tr("about_version"))
         self._desc_lbl.setText(tr("about_desc"))
+        self._thanks_title_lbl.setText(tr("about_thanks_title"))
+        self._refresh_thanks_link()
+
+    def _refresh_thanks_link(self) -> None:
+        url = "https://pay.cloudtips.ru/p/85f7ab4d"
+        color = self._palette.accent
+        self._thanks_link_lbl.setText(
+            f'<a href="{url}" style="color: {color}; text-decoration: none; font-weight: 600; font-size: 13px;">'
+            f'{tr("about_thanks_link")}</a>'
+        )
 
     def apply_theme(self, palette: ThemePalette) -> None:
         self._palette = palette
@@ -513,24 +730,7 @@ class AboutPage(QWidget):
         self._version_lbl.setStyleSheet(
             f"font-size: 17px; font-weight: 600; letter-spacing: 1.5px; color: {palette.accent};"
         )
-        self._company_lbl.setText(
-            f"<span style='color:{palette.text_secondary}; font-weight:500;'>by </span>"
-            f"<span style='color:{palette.text_secondary}; font-weight:600;'>at</span>"
-            f"<span style='color:{palette.accent}; font-weight:900; font-size:15px;'>X</span>"
-            f"<span style='color:{palette.text_primary}; font-weight:800;'>Kot</span>"
-        )
-        self._company_lbl.setStyleSheet(
-            f"""
-            QLabel {{
-                font-size: 14px;
-                letter-spacing: 1.2px;
-                padding: 4px 14px;
-                border-radius: 999px;
-                background-color: {palette.bg_card_alt};
-                border: 1px solid {palette.border_subtle};
-            }}
-            """
-        )
+        self._company_logo.apply_theme(palette)
         self._desc_lbl.setStyleSheet(
             f"font-size: 14px; line-height: 1.5; color: {palette.text_secondary};"
         )
@@ -552,11 +752,4 @@ class AboutPage(QWidget):
         self._tg_btn.setIcon(self._make_telegram_icon(palette.text_secondary))
         self._tg_btn.setIconSize(self._tg_btn.size() * 0.62)
         self._tg_btn.setStyleSheet(btn_style)
-        self._company_lbl.setText(
-            f'<span style="color: {palette.text_primary};">Cat</span>'
-            f'<span style="color: {palette.accent};">Gix</span>'
-        )
-        self._company_lbl.setStyleSheet(
-            "font-family: 'Segoe UI Variable Display', 'Segoe UI', sans-serif; "
-            "font-size: 38px; font-weight: 800; letter-spacing: 5px;"
-        )
+        self._refresh_thanks_link()

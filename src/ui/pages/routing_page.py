@@ -286,15 +286,6 @@ class RoutingPage(QWidget):
         tab_box.hide()
         header_row.addWidget(tab_box)
 
-        self._reset_routes_btn = QPushButton("🔄 Сброс маршрутов")
-        self._reset_routes_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._reset_routes_btn.setFixedHeight(34)
-        self._reset_routes_btn.setToolTip(
-            "Закрыть зависшие соединения, очистить кэш Fake-IP / DNS и обновить маршруты"
-        )
-        self._reset_routes_btn.clicked.connect(self.reset_routes_requested.emit)
-        header_row.addWidget(self._reset_routes_btn, 0, Qt.AlignmentFlag.AlignTop)
-
         root.addLayout(header_row)
 
         # Route Tester Card
@@ -1264,25 +1255,10 @@ class RoutingPage(QWidget):
         self._verdict_details.setText("<br>".join(lines))
         self._result_frame.show()
 
-    def set_reset_routes_busy(self, busy: bool) -> None:
-        from utils.i18n import get_language
-        en = get_language() == "en"
-        self._reset_routes_btn.setEnabled(not busy)
-        if busy:
-            self._reset_routes_btn.setText("⏳ Resetting..." if en else "⏳ Сброс...")
-        else:
-            self._reset_routes_btn.setText("🔄 Reset Routes" if en else "🔄 Сброс маршрутов")
-
     def retranslate_ui(self) -> None:
         from utils.i18n import get_language
         en = get_language() == "en"
         self._title_lbl.setText("Traffic Routing" if en else "Маршрутизация трафика")
-        self._reset_routes_btn.setText("🔄 Reset Routes" if en else "🔄 Сброс маршрутов")
-        self._reset_routes_btn.setToolTip(
-            "Close hung connections, flush Fake-IP / DNS cache, and reload routes"
-            if en
-            else "Закрыть зависшие соединения, очистить кэш Fake-IP / DNS и обновить маршруты"
-        )
         self._t_title.setText(
             "Route Check (where traffic will go)" if en else "Проверка маршрута (куда пойдёт трафик)"
         )

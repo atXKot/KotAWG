@@ -120,8 +120,11 @@ if (-not $setupItem) {
     throw "Установочник KotAWG*.exe не был создан в $(Join-Path $ProjectRoot 'dist')."
 }
 $setupExe = $setupItem.FullName
+$setupAlias = Join-Path (Join-Path $ProjectRoot "dist") "KotAWG_Setup.exe"
+Copy-Item -Force $setupExe $setupAlias
 
 $sizeMb = [math]::Round($setupItem.Length / 1MB, 1)
 Write-Host "`n===============================================" -ForegroundColor Green
 Write-Host "  УСТАНОВОЧНИК ГОТОВ: $setupExe ($sizeMb МБ)" -ForegroundColor Green
+Write-Host "  КОПИЯ SETUP:        $setupAlias" -ForegroundColor Green
 Write-Host "===============================================" -ForegroundColor Green

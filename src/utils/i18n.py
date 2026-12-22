@@ -180,6 +180,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ru": "GitHub:",
         "en": "GitHub:",
     },
+    "about_thanks_title": {
+        "ru": "Благодарности",
+        "en": "Support & Thanks",
+    },
+    "about_thanks_link": {
+        "ru": "Поддержать проект — CloudTips",
+        "en": "Support the project — CloudTips",
+    },
     # Dialogs
     "already_running_title": {"ru": "KotAWG уже запущен", "en": "KotAWG is already running"},
     "already_running_body": {
