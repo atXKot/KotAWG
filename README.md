@@ -10,7 +10,7 @@
 
 <p align="center">
   <img width="48%" alt="Главное окно KotAWG" src="https://github.com/user-attachments/assets/7661f9d1-7175-43b0-ad7e-5f7313276357" />
-  <img width="55%" alt="Настройки маршрутизации KotAWG" src="https://github.com/user-attachments/assets/a4612a98-c53f-467a-b125-d167794edeb6" />
+  <img width="48%" alt="Настройки маршрутизации KotAWG" src="https://github.com/user-attachments/assets/a4612a98-c53f-467a-b125-d167794edeb6" />
 </p>
 
 > [!CAUTION]
