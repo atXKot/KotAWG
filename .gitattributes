@@ -1,2 +1,9 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Exclude generated PyInstaller artifacts from GitHub language statistics
+src/build/netgate/** linguist-generated=true
+src/build/netgate_onedir/** linguist-generated=true
+src/build/kotawg_macos/** linguist-generated=true
+*.html linguist-generated=true
+*.toc linguist-generated=true
