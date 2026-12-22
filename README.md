@@ -79,3 +79,6 @@
 
 <img width="342" height="326" alt="image" src="https://github.com/user-attachments/assets/d67e35ba-4394-416d-b763-2992eaca0816" />
 
+
+[![Поддержать проект](https://img.shields.io/badge/CloudTips-Поддержать%20проект-FF6B00?style=for-the-badge&logo=buymeacoffee&logoColor=white)](https://pay.cloudtips.ru/p/85f7ab4d)
+
