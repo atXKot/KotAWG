@@ -9,8 +9,8 @@
 - 🔓 **Open-source** — полностью открытый исходный код.
 
 <p align="center">
-  <img width="1397" height="1089" alt="image" src="https://github.com/user-attachments/assets/7661f9d1-7175-43b0-ad7e-5f7313276357" />
-  <img width="1394" height="1089" alt="image" src="https://github.com/user-attachments/assets/b8283660-b883-46af-a692-1d3a6a3dd14d" />
+  <img width="600" height="600" alt="image" src="https://github.com/user-attachments/assets/7661f9d1-7175-43b0-ad7e-5f7313276357" />
+  <img width="6000" height="600" alt="image" src="https://github.com/user-attachments/assets/b8283660-b883-46af-a692-1d3a6a3dd14d" />
 </p>
 
 
