@@ -10,6 +10,13 @@ env/
 dist/
 build_output/
 Final Builds/
+src/build/netgate/
+src/build/netgate_onedir/
+src/build/kotawg_macos/
+*.toc
+xref-*.html
+warn-*.txt
+PYZ-*.pyz
 *.exe
 *.pkg
 *.dmg
