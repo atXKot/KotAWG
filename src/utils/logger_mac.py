@@ -55,7 +55,7 @@ def _resolve_app_data_dir_cached(override: str) -> Path:
 
 def get_app_data_dir() -> Path:
     """Return writable data directory for user settings, logs, and runtime state (cached per env override)."""
-    return _resolve_app_data_dir_cached(os.environ.get("CATAWG_DATA_DIR") or "")
+    return _resolve_app_data_dir_cached(os.environ.get("KOTAWG_DATA_DIR") or "")
 
 
 @lru_cache(maxsize=1)

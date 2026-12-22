@@ -391,9 +391,9 @@ class AboutPage(QWidget):
         self._github_btn = QPushButton()
         self._github_btn.setFixedSize(36, 36)
         self._github_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._github_btn.setToolTip("https://github.com/CatGix/KotAWG")
+        self._github_btn.setToolTip("https://github.com/atXKot/KotAWG")
         self._github_btn.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl("https://github.com/CatGix/KotAWG"))
+            lambda: QDesktopServices.openUrl(QUrl("https://github.com/atXKot/KotAWG"))
         )
         links_row.addWidget(self._github_btn)
 

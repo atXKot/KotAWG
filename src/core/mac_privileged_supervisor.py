@@ -177,7 +177,7 @@ class _ManagedMihomoSession:
                 safe_data_dir = _validate_safe_session_path(data_dir, expected_name="")
                 if safe_data_dir.name not in ("KotAWG", "data"):
                     raise PermissionError(f"Недоверенный каталог данных: {safe_data_dir}")
-                os.environ["CATAWG_DATA_DIR"] = str(safe_data_dir)
+                os.environ["KOTAWG_DATA_DIR"] = str(safe_data_dir)
 
             from core.api_client import MihomoApiClient
             from network.interface_detector import is_tun_adapter_present
