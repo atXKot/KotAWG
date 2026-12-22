@@ -9,8 +9,8 @@
 - 🔓 **Open-source** — полностью открытый исходный код.
 
 <p align="center">
-  <img width="48%" alt="Главное окно KotAWG" src="https://github.com/user-attachments/assets/7661f9d1-7175-43b0-ad7e-5f7313276357" />
-  <img width="48%" alt="Настройки маршрутизации KotAWG" src="https://github.com/user-attachments/assets/88bc3a0f-9d2e-4258-a0cb-40c5f4f8a0bb" />
+  <img width="45%" alt="Главное окно KotAWG" src="https://github.com/user-attachments/assets/7661f9d1-7175-43b0-ad7e-5f7313276357" />
+  <img width="45%" alt="Настройки маршрутизации KotAWG" src="https://github.com/user-attachments/assets/88bc3a0f-9d2e-4258-a0cb-40c5f4f8a0bb" />
 </p>
 
 
