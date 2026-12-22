@@ -55,7 +55,7 @@
 ### Инструкция для маршрутизации
 
 <p align="center">
-  <img width="850" alt="KotAWG — Маршрутизация" src="https://github.com/user-attachments/assets/a63d52d1-527c-4b26-8a5d-1edf9331d43f" />
+  <img width="2112" height="1088" alt="image" src="https://github.com/user-attachments/assets/5e040e2a-2f5a-4f85-b665-f6cdd385a104" />
 </p>
 
 1. Создать список.
