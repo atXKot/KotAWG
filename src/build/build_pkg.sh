@@ -7,7 +7,7 @@ PYTHON_BIN="${PYTHON_BIN:-/tmp/kotawg_mac_venv/bin/python}"
 PYINSTALLER_BIN="${PYINSTALLER_BIN:-/tmp/kotawg_mac_venv/bin/pyinstaller}"
 STAGE_DIR="/tmp/kotawg_mac_build"
 DIST_OUT="$PROJECT_DIR/dist"
-APP_VERSION="1.0"
+APP_VERSION="1.01"
 PKG_NAME="KotAWG_${APP_VERSION}_macOS_arm64.pkg"
 
 echo "==> [1/5] Generating macOS .icns icon..."

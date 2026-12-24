@@ -1,8 +1,8 @@
-; Inno Setup 6 script for KotAWG Windows 11 Network Gateway (v1.0)
-; Produces: dist\KotAWG_1.0_Windows_x64.exe
+; Inno Setup 6 script for KotAWG Windows 11 Network Gateway (v1.01)
+; Produces: dist\KotAWG_1.01_Windows_x64.exe
 
 #define MyAppName "KotAWG"
-#define MyAppVersion "1.0"
+#define MyAppVersion "1.01"
 #define MyAppPublisher "atXKot"
 #define MyAppExeName "KotAWG.exe"
 #define MyAppDescription "KotAWG — Split-Tunneling Gateway for AmneziaVPN"
@@ -13,7 +13,7 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-VersionInfoVersion=1.0.0.0
+VersionInfoVersion=1.0.1.0
 VersionInfoCompany=atXKot
 VersionInfoDescription={#MyAppDescription}
 VersionInfoProductName={#MyAppName}
