@@ -163,7 +163,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "diag_filter_err": {"ru": "Только ошибки", "en": "Errors only"},
     "diag_clear_btn": {"ru": "Очистить", "en": "Clear"},
     # About page
-    "about_version": {"ru": "Версия программы 1.01", "en": "Version 1.01"},
+    "about_version": {"ru": "Версия программы 1.02", "en": "Version 1.02"},
     "about_desc": {
         "ru": (
             "KotAWG — программа для раздельной маршрутизации трафика в связке с AmneziaVPN. "
