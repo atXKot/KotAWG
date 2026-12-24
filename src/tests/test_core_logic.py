@@ -53,7 +53,23 @@ class TestKotAWGThreeModes(unittest.TestCase):
             ],
         )
         self.assertNotIn("direct-nameserver", parsed["dns"])
-        self.assertNotIn("nameserver-policy", parsed["dns"])
+        # RU domains keep 100.64.0.1 as priority #1 and Amnezia's 2nd DNS (8.8.4.4) strictly inside #TUNNEL-1
+        ru_policy = parsed["dns"]["nameserver-policy"]
+        self.assertEqual(
+            ru_policy["+.ru"],
+            [
+                "udp://100.64.0.1:53#TUNNEL-1",
+                "tcp://100.64.0.1:53#TUNNEL-1",
+                "https://8.8.4.4/dns-query#TUNNEL-1",
+            ],
+        )
+        self.assertIn("geosite:category-ru", ru_policy)
+        self.assertIn("+.vk.com", ru_policy)
+        for servers in ru_policy.values():
+            for srv in servers:
+                self.assertTrue(srv.endswith("#TUNNEL-1"))
+        self.assertNotIn("8.8.4.4:53", parsed["tun"]["dns-hijack"])
+        self.assertIn("IP-CIDR,8.8.4.4/32,TUNNEL-1,no-resolve", parsed["rules"])
         self.assertTrue(parsed["sniffer"]["enable"])
         self.assertTrue(parsed["sniffer"]["sniff"]["TLS"]["override-destination"])
         self.assertTrue(parsed["sniffer"]["sniff"]["QUIC"]["override-destination"])

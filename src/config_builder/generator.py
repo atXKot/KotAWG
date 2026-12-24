@@ -370,7 +370,9 @@ def generate_mihomo_config(
 
     amnezia_internal_dns: list[str] = []
     amnezia_upstream_dns_ips: list[str] = []
+    ru_backup_vpn_dns_ips: list[str] = []
     primary_vpn_dns: list[str] = []
+    ru_vpn_dns: list[str] = []
     if all_dns_via_amnezia or use_amnezia_dns_policy:
         valid_ext_dns = [
             str(srv).strip()
@@ -383,13 +385,18 @@ def generate_mihomo_config(
         amnezia_internal_dns = [ip for ip in valid_ext_dns if _is_internal_tunnel_dns(ip)]
 
         # 100% STRICT AMNEZIAVPN DNS (both AmneziaWG and VLESS):
-        # Send DNS queries ONLY on port 53 (UDP + TCP) strictly through TUNNEL-1 (AmneziaVPN)
-        # to AmneziaVPN's own configured DNS IP so Amnezia's internal DNS / Xray port-53 DNS handler
-        # resolves every query — NEVER bypass Amnezia DNS with external Cloudflare/Google DoH:443!
+        # Priority #1 is always AmneziaVPN's internal SmartDNS (e.g. 100.64.0.1) on port 53 strictly
+        # inside TUNNEL-1. For RU domains (where 100.64.0.1 sometimes returns REFUSED/timeout on
+        # foreign servers), keep AmneziaVPN's secondary DNS (e.g. 8.8.4.4) strictly inside TUNNEL-1
+        # so RuNet never breaks while maintaining ZERO DNS leaks to the physical RU adapter.
         if amnezia_internal_dns:
             amnezia_upstream_dns_ips = list(amnezia_internal_dns)
+            secondary_candidates = [ip for ip in valid_ext_dns if ip not in amnezia_upstream_dns_ips]
+            ru_backup_vpn_dns_ips = secondary_candidates[:1] if secondary_candidates else ["8.8.4.4"]
         elif valid_ext_dns:
             amnezia_upstream_dns_ips = [valid_ext_dns[0]]
+            if len(valid_ext_dns) > 1:
+                ru_backup_vpn_dns_ips = [valid_ext_dns[1]]
         else:
             amnezia_upstream_dns_ips = ["1.1.1.1"]
 
@@ -397,8 +404,23 @@ def generate_mihomo_config(
             primary_vpn_dns.append(f"udp://{ip}:53#{StreamType.TUNNEL_1.value}")
             primary_vpn_dns.append(f"tcp://{ip}:53#{StreamType.TUNNEL_1.value}")
 
+        _KNOWN_IP_DOH_SERVERS = {"8.8.4.4", "8.8.8.8", "1.1.1.1", "1.0.0.1", "9.9.9.9"}
+        ru_vpn_dns = list(primary_vpn_dns)
+        for ip in ru_backup_vpn_dns_ips:
+            if ip in _KNOWN_IP_DOH_SERVERS:
+                # Encrypted IP-DoH (:443) strictly inside #TUNNEL-1 bypasses port-53 filtering on .ru/vk.com
+                ru_vpn_dns.append(f"https://{ip}/dns-query#{StreamType.TUNNEL_1.value}")
+            else:
+                ru_vpn_dns.append(f"udp://{ip}:53#{StreamType.TUNNEL_1.value}")
+                ru_vpn_dns.append(f"tcp://{ip}:53#{StreamType.TUNNEL_1.value}")
+
+    all_vpn_dns_ips: list[str] = list(amnezia_upstream_dns_ips)
+    for ip in ru_backup_vpn_dns_ips:
+        if ip not in all_vpn_dns_ips:
+            all_vpn_dns_ips.append(ip)
+
     if all_dns_via_amnezia:
-        bootstrap_dns = list(amnezia_upstream_dns_ips)
+        bootstrap_dns = list(all_vpn_dns_ips)
 
         dns_section: dict[str, Any] = {
             "enable": True,
@@ -407,11 +429,18 @@ def generate_mihomo_config(
             "enhanced-mode": "fake-ip",
             "fake-ip-range": effective_fake_ip_range,
             "fake-ip-filter": list(FAKE_IP_FILTER),
-            # Strictly route 100% of DNS queries via `nameserver` (#TUNNEL-1) with zero bypasses!
+            # Strictly route 100% of DNS queries via #TUNNEL-1 with zero bypasses to physical NIC!
             "respect-rules": False,
             "default-nameserver": bootstrap_dns,
             "nameserver": primary_vpn_dns,
         }
+        if ru_backup_vpn_dns_ips:
+            ru_ns_policy: dict[str, list[str]] = {}
+            if has_geodata:
+                ru_ns_policy["geosite:category-ru"] = list(ru_vpn_dns)
+            for ru_key in ("+.ru", "+.su", "+.xn--p1ai", "+.xn--p1acf", "+.xn--80adxhks", "+.vk.com", "+.vk.me"):
+                ru_ns_policy[ru_key] = list(ru_vpn_dns)
+            dns_section["nameserver-policy"] = ru_ns_policy
     else:
         # Mode 3 (All Direct), user disabled 100% Amnezia DNS lock, or waiting for AmneziaVPN
         if app_config.direct_dns_mode == "yandex_dns":
@@ -446,7 +475,7 @@ def generate_mihomo_config(
     # Layer 0: Unconditional Anti-Loop (VPN server IPs/domains + LAN first for fast short-circuit + VPN client procs)
     rules.extend(antiloop_rules)
     if all_dns_via_amnezia or use_amnezia_dns_policy:
-        for ip in amnezia_upstream_dns_ips:
+        for ip in all_vpn_dns_ips:
             rules.append(f"IP-CIDR,{ip}/32,{StreamType.TUNNEL_1.value},no-resolve")
         rules.append(f"IP-CIDR,100.64.0.0/10,{StreamType.TUNNEL_1.value},no-resolve")
     for subnet in PRIVATE_SUBNETS:
@@ -501,7 +530,7 @@ def generate_mihomo_config(
     # Always use explicit targeted dns-hijack excluding Amnezia's active upstream DNS IP(s)
     # so Mihomo's own port-53 queries into AmneziaVPN (WG or VLESS) can NEVER be re-hijacked!
     if all_dns_via_amnezia or use_amnezia_dns_policy:
-        excluded_dns = set(amnezia_upstream_dns_ips)
+        excluded_dns = set(all_vpn_dns_ips)
         hijack_ips: list[str] = [
             tun_virtual_dns_ip,  # KotAWG virtual DNS & SMHNR shield DNS on physical NIC
             "1.1.1.1",
