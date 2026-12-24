@@ -1,6 +1,6 @@
 # KotAWG
 
-http://atxkot.ru
+https://atxkot.ru
 
 **KotAWG** — простая, бесплатная но мощная open-source программа для маршрутизации трафика в связке с клиентом AmneziaVPN. Помогает избежать утечек DNS при работе с нейросетями. Работает с протоколами AWG и VLESS. Основана на движке [mihomo](https://github.com/MetaCubeX/mihomo).
 
