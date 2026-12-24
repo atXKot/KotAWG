@@ -130,6 +130,27 @@ def resolve_latest_mihomo_release(
     if not dl_url:
         dl_url = f"https://github.com/{repo}/releases/download/{tag}/{gz_name}"
 
+    # 3. If API was rate-limited (common on shared VPN IPs -> HTTP 403), parse the official
+    #    SHA-256 digest from GitHub's `releases/expanded_assets/<tag>` page (no API rate limit).
+    if not expected_sha256:
+        try:
+            ea_resp = requests.get(
+                f"https://github.com/{repo}/releases/expanded_assets/{tag}",
+                headers=headers,
+                timeout=timeout,
+            )
+            if ea_resp.status_code == 200:
+                m_ea = re.search(
+                    rf"/releases/download/{re.escape(tag)}/{re.escape(gz_name)}(?:(?!</li>).)*?sha256:([a-fA-F0-9]{{64}})",
+                    ea_resp.text,
+                    re.S,
+                )
+                if m_ea:
+                    expected_sha256 = m_ea.group(1).lower()
+        except requests.RequestException:
+            pass
+
+    # 4. Legacy fallback: check standalone checksum release files if present
     if not expected_sha256:
         for cs_name in (f"{gz_name}.sha256", "sha256sums", "checksums.txt"):
             try:
