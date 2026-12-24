@@ -218,6 +218,8 @@ def _classify_list_entry(raw: str) -> tuple[RuleType, str]:
         return RuleType.IP_CIDR, normalize_cidr(text)
     if text.lower().endswith((".exe", ".app")):
         return RuleType.PROCESS_NAME, normalize_process_name(text)
+    if "." not in text and "/" not in text and ":" not in text and " " not in text:
+        return RuleType.PROCESS_NAME, normalize_process_name(text)
     return RuleType.DOMAIN_SUFFIX, sanitize_domain(text)
 
 

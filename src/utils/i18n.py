@@ -8,6 +8,7 @@ _CURRENT_LANG = "ru"
 _OS_NAME = "macOS" if sys.platform == "darwin" else "Windows"
 _TRAY_NAME_RU = "строку меню macOS" if sys.platform == "darwin" else "системный трей Windows"
 _TRAY_NAME_EN = "macOS menu bar" if sys.platform == "darwin" else "Windows system tray"
+_APP_EXAMPLE = "Discord.app" if sys.platform == "darwin" else "game.exe"
 
 
 def set_language(lang: str) -> None:
@@ -143,7 +144,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "routing_custom_header": {"ru": "Пользовательские исключения (опционально)", "en": "Custom Exceptions (optional)"},
     "routing_add_btn": {"ru": "+ Добавить", "en": "+ Add"},
     "routing_del_btn": {"ru": "Удалить", "en": "Delete"},
-    "routing_placeholder": {"ru": "Домен (example.com), IP/CIDR или программа (game.exe)", "en": "Domain (example.com), IP/CIDR or app (game.exe)"},
+    "routing_placeholder": {
+        "ru": f"Домен (example.com), IP/CIDR или программа ({_APP_EXAMPLE})",
+        "en": f"Domain (example.com), IP/CIDR or app ({_APP_EXAMPLE})",
+    },
     # Diagnostics page
     "diag_title": {"ru": "Диагностика и логи", "en": "Diagnostics & Logs"},
     "diag_subtitle": {

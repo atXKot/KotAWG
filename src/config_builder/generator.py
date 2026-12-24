@@ -181,12 +181,45 @@ def _is_valid_ipv4(ip_str: str) -> bool:
         return False
 
 
+# macOS apps whose network sockets are owned by separate XPC / Helper processes.
+# Without these companions, routing e.g. Safari.app via VPN misses 100% of its web traffic
+# because Safari delegates all HTTP/HTTPS/QUIC I/O to com.apple.WebKit.Networking.
+_MACOS_COMPANION_PROCESSES: dict[str, tuple[str, ...]] = {
+    "safari": ("com.apple.WebKit.Networking", "SafariBookmarksSyncAgent"),
+    "google chrome": ("Google Chrome Helper",),
+    "arc": ("Arc Helper",),
+    "brave browser": ("Brave Browser Helper",),
+    "microsoft edge": ("Microsoft Edge Helper",),
+    "opera": ("Opera Helper",),
+    "vivaldi": ("Vivaldi Helper",),
+    "yandex": ("Yandex Helper",),
+    "firefox": ("plugin-container",),
+    "discord": ("Discord Helper",),
+    "cursor": ("Cursor Helper",),
+    "code": ("Code Helper",),
+    "electron": ("Code Helper",),
+}
+
+
+def _expand_process_names(proc_name: str) -> list[str]:
+    """Return process name plus any known macOS companion networking helper processes."""
+    names = [proc_name]
+    companions = _MACOS_COMPANION_PROCESSES.get(proc_name.strip().lower(), ())
+    seen = {proc_name.strip().lower()}
+    for comp in companions:
+        if comp.lower() not in seen:
+            seen.add(comp.lower())
+            names.append(comp)
+    return names
+
+
 def _append_custom_rules(rules: list[str], effective_rules: list[RoutingRule], direct_target: str) -> None:
     """Append enabled user custom rules (process rules first, then domain/CIDR rules)."""
     for rule in effective_rules:
         if rule.enabled and rule.rule_type == RuleType.PROCESS_NAME:
             target_name = _map_target(rule.target, direct_target)
-            rules.append(f"PROCESS-NAME,{rule.value},{target_name}")
+            for pname in _expand_process_names(rule.value):
+                rules.append(f"PROCESS-NAME,{pname},{target_name}")
 
     for rule in effective_rules:
         if rule.enabled and rule.rule_type != RuleType.PROCESS_NAME:
@@ -309,15 +342,24 @@ def generate_mihomo_config(
     tun_virtual_dns_ip = _derive_tun_dns_ip(effective_fake_ip_range)
     fake_ip_prefix_prefix = ".".join(tun_virtual_dns_ip.split(".")[:2]) + "."
 
+    effective_rules = app_config.effective_rules
+    has_vpn_process_rules = any(
+        r.enabled
+        and r.rule_type == RuleType.PROCESS_NAME
+        and r.target in (StreamType.TUNNEL_1, StreamType.TUNNEL_2)
+        for r in effective_rules
+    )
+    # When Mode 3 (ALL_DIRECT) has an app routed via VPN (e.g. Safari -> AmneziaVPN),
+    # that app can visit any blocked/foreign domain while OS DNS comes from mDNSResponder/svchost
+    # (cannot be matched per-app). Route DNS via AmneziaVPN so VPN apps never hit ISP DNS poisoning.
     all_dns_via_amnezia = (
         app_config.all_dns_via_amnezia
         and intercept_active
         and t1_ready
-        and mode != RoutingMode.ALL_DIRECT
+        and (mode != RoutingMode.ALL_DIRECT or has_vpn_process_rules)
     )
     direct_doh_ns = [f"{url}#{direct_target}" for url in GOOGLE_CLOUDFLARE_DOH]
 
-    effective_rules = app_config.effective_rules
     vpn_domain_rules = [
         r for r in effective_rules
         if r.enabled
@@ -433,16 +475,16 @@ def generate_mihomo_config(
             rules.append(f"MATCH,{direct_target}")
     else:
         # Mode 1 (SPLIT_RU_VPN):
-        # 1. ALL Google (incl. google.ru, gemini, youtube) + ALL AI (ChatGPT, Claude, etc.) -> STRICTLY AmneziaVPN (or REJECT!)
+        # 1. User custom overrides ALWAYS take priority over built-in presets
+        _append_custom_rules(rules, effective_rules, direct_target)
+
+        # 2. ALL Google (incl. google.ru, gemini, youtube) + ALL AI (ChatGPT, Claude, etc.) -> STRICTLY AmneziaVPN (or REJECT!)
         if app_config.force_google_ai_via_vpn:
             if t1_ready:
                 ai_target = StreamType.TUNNEL_1.value
             else:
                 ai_target = "REJECT" if app_config.ai_killswitch_when_offline else direct_target
             rules.extend(build_ai_vpn_rules(vpn_target=ai_target, has_geodata=has_geodata))
-
-        # 2. User custom overrides
-        _append_custom_rules(rules, effective_rules, direct_target)
 
         # 3. Built-in RU sites, banks & government services -> DIRECT-PHYSICAL
         if app_config.ru_preset_enabled:

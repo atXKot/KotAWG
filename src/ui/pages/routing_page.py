@@ -310,8 +310,9 @@ class RoutingPage(QWidget):
         query_row = QHBoxLayout()
         query_row.setSpacing(10)
         self._query_input = QLineEdit()
+        app_ex = "Discord.app" if sys.platform == "darwin" else "discord.exe"
         self._query_input.setPlaceholderText(
-            "Введите домен, IP или программу (напр. sberbank.ru, chatgpt.com, youtube.com, discord.exe)"
+            f"Введите домен, IP или программу (напр. sberbank.ru, chatgpt.com, youtube.com, {app_ex})"
         )
         self._query_input.returnPressed.connect(self._run_route_test)
         query_row.addWidget(self._query_input, 1)
@@ -780,7 +781,8 @@ class RoutingPage(QWidget):
         val_row = QHBoxLayout()
         val_row.setSpacing(8)
         val_edit = QLineEdit(editing.value if editing else "")
-        val_edit.setPlaceholderText("e.g.: discord.exe" if en else "Например: discord.exe")
+        app_ex = "Discord.app" if sys.platform == "darwin" else "discord.exe"
+        val_edit.setPlaceholderText(f"e.g.: {app_ex}" if en else f"Например: {app_ex}")
         val_row.addWidget(val_edit, 1)
 
         browse_btn = QPushButton("Browse..." if en else "Обзор...")
@@ -1095,7 +1097,7 @@ class RoutingPage(QWidget):
                 RuleType.DOMAIN_SUFFIX: "Домен+" if not en else "Domain+",
                 RuleType.DOMAIN: "Домен" if not en else "Domain",
                 RuleType.IP_CIDR: "CIDR",
-                RuleType.PROCESS_NAME: ".exe",
+                RuleType.PROCESS_NAME: ".app" if sys.platform == "darwin" else ".exe",
             }.get(rule.rule_type, rule.rule_type.value)
             type_lbl = QLabel(type_tag)
             type_lbl.setStyleSheet(
@@ -1262,10 +1264,11 @@ class RoutingPage(QWidget):
         self._t_title.setText(
             "Route Check (where traffic will go)" if en else "Проверка маршрута (куда пойдёт трафик)"
         )
+        app_ex = "Discord.app" if sys.platform == "darwin" else "discord.exe"
         self._query_input.setPlaceholderText(
-            "Enter domain, IP or app (e.g. sberbank.ru, chatgpt.com, youtube.com, discord.exe)"
+            f"Enter domain, IP or app (e.g. sberbank.ru, chatgpt.com, youtube.com, {app_ex})"
             if en
-            else "Введите домен, IP или программу (напр. sberbank.ru, chatgpt.com, youtube.com, discord.exe)"
+            else f"Введите домен, IP или программу (напр. sberbank.ru, chatgpt.com, youtube.com, {app_ex})"
         )
         self._test_btn.setText("🔎 Check Route" if en else "🔎 Проверить маршрут")
         self._subtitle_lbl.setText(

@@ -326,10 +326,10 @@ class TestKotAWGThreeModes(unittest.TestCase):
         self.assertTrue(doh_res.is_rejected)
         self.assertEqual(doh_res.matched_rule, "DOMAIN,dns.google,REJECT")
 
-        # 2. Google/AI priority sits ABOVE custom user rules in Mode 1 (matches real Mihomo generator!)
+        # 2. Explicit user custom rules MUST override built-in Google/AI presets in Mode 1
         yt_res = test_route("youtube.com", cfg, "Ethernet 3", True, "AmneziaVPN")
         self.assertFalse(yt_res.is_rejected)
-        self.assertEqual(yt_res.target_stream, StreamType.TUNNEL_1)
+        self.assertEqual(yt_res.target_stream, StreamType.DIRECT)
 
         # 3. When AmneziaVPN is offline, AI KillSwitch reports REJECT (not fallback DIRECT!)
         ai_offline = test_route("chatgpt.com", cfg, "Ethernet 3", True, "")
@@ -740,6 +740,109 @@ class TestKotAWGThreeModes(unittest.TestCase):
             _validate_trusted_mihomo_bin("/tmp/evil_binary")
         with self.assertRaises(PermissionError):
             _validate_safe_session_path("/etc/sudoers", expected_name="mihomo.log")
+
+    def test_custom_exceptions_and_safari_macos_all_three_modes(self) -> None:
+        """User exceptions (apps incl. Safari/WebKit, domains, CIDRs, lists) MUST work in all 3 modes."""
+        from unittest import mock
+        from config_builder.models import RoutingList
+
+        with mock.patch("sys.platform", "darwin"):
+            # 1. Mode 3 (ALL_DIRECT / RU) + Safari via AmneziaVPN
+            cfg_m3 = AppConfig(
+                routing_mode=RoutingMode.ALL_DIRECT,
+                intercept_external_vpn=True,
+                rules=[RoutingRule(rule_type=RuleType.PROCESS_NAME, value="Safari", target=StreamType.TUNNEL_1)],
+            )
+            res_m3 = generate_mihomo_config(
+                app_config=cfg_m3,
+                physical_interface="en0",
+                api_secret="sec",
+                has_geodata=True,
+                external_vpn_interface="utun4",
+                external_vpn_dns=["100.64.0.1"],
+            )
+            p3 = yaml.safe_load(res_m3.yaml_text)
+            self.assertEqual(p3["find-process-mode"], "strict")
+            self.assertIn("PROCESS-NAME,Safari,TUNNEL-1", p3["rules"])
+            self.assertIn("PROCESS-NAME,com.apple.WebKit.Networking,TUNNEL-1", p3["rules"])
+            self.assertLess(
+                p3["rules"].index("PROCESS-NAME,com.apple.WebKit.Networking,TUNNEL-1"),
+                p3["rules"].index(f"MATCH,{DIRECT_PHYSICAL_PROXY_NAME}"),
+            )
+            # DNS must route via AmneziaVPN when a VPN app rule is active in Mode 3 (prevents ISP DNS poisoning)
+            self.assertIn("udp://100.64.0.1:53#TUNNEL-1", p3["dns"]["nameserver"])
+            self.assertIn("IP-CIDR,100.64.0.1/32,TUNNEL-1,no-resolve", p3["rules"])
+            self.assertEqual(
+                test_route("Safari", cfg_m3, "en0", True, "utun4").target_stream,
+                StreamType.TUNNEL_1,
+            )
+            self.assertEqual(
+                test_route("com.apple.WebKit.Networking", cfg_m3, "en0", True, "utun4").target_stream,
+                StreamType.TUNNEL_1,
+            )
+            self.assertEqual(
+                test_route("vk.com", cfg_m3, "en0", True, "utun4").target_stream,
+                StreamType.DIRECT,
+            )
+
+            # 2. Mode 1 (SPLIT_RU_VPN): user overrides MUST beat BOTH built-in AI/Google VPN and RU presets
+            cfg_m1 = AppConfig(
+                routing_mode=RoutingMode.SPLIT_RU_VPN,
+                intercept_external_vpn=True,
+                force_google_ai_via_vpn=True,
+                ru_preset_enabled=True,
+                rules=[
+                    RoutingRule(rule_type=RuleType.DOMAIN_SUFFIX, value="youtube.com", target=StreamType.DIRECT),
+                    RoutingRule(rule_type=RuleType.DOMAIN_SUFFIX, value="sberbank.ru", target=StreamType.TUNNEL_1),
+                    RoutingRule(rule_type=RuleType.PROCESS_NAME, value="Safari", target=StreamType.DIRECT),
+                ],
+            )
+            self.assertEqual(
+                test_route("youtube.com", cfg_m1, "en0", True, "utun4").target_stream,
+                StreamType.DIRECT,
+            )
+            self.assertEqual(
+                test_route("sberbank.ru", cfg_m1, "en0", True, "utun4").target_stream,
+                StreamType.TUNNEL_1,
+            )
+            self.assertEqual(
+                test_route("com.apple.WebKit.Networking", cfg_m1, "en0", True, "utun4").target_stream,
+                StreamType.DIRECT,
+            )
+
+            # 3. Mode 2 (ALL_VPN): user DIRECT exceptions (app + domain + CIDR) MUST beat MATCH,TUNNEL-1
+            cfg_m2 = AppConfig(
+                routing_mode=RoutingMode.ALL_VPN,
+                intercept_external_vpn=True,
+                rules=[
+                    RoutingRule(rule_type=RuleType.PROCESS_NAME, value="Safari", target=StreamType.DIRECT),
+                    RoutingRule(rule_type=RuleType.DOMAIN_SUFFIX, value="sberbank.ru", target=StreamType.DIRECT),
+                    RoutingRule(rule_type=RuleType.IP_CIDR, value="1.2.3.4/32", target=StreamType.DIRECT),
+                ],
+            )
+            self.assertEqual(
+                test_route("com.apple.WebKit.Networking", cfg_m2, "en0", True, "utun4").target_stream,
+                StreamType.DIRECT,
+            )
+            self.assertEqual(
+                test_route("sberbank.ru", cfg_m2, "en0", True, "utun4").target_stream,
+                StreamType.DIRECT,
+            )
+            self.assertEqual(
+                test_route("1.2.3.4", cfg_m2, "en0", True, "utun4").target_stream,
+                StreamType.DIRECT,
+            )
+            self.assertEqual(
+                test_route("example.com", cfg_m2, "en0", True, "utun4").target_stream,
+                StreamType.TUNNEL_1,
+            )
+
+            # 4. RoutingList with macOS app entry survives round-trip serialization
+            rl = RoutingList.from_dict({"name": "Apps", "entries": ["Safari.app", "chatgpt.com"], "target": "TUNNEL-1"})
+            reloaded = RoutingList.from_dict(rl.to_dict())
+            expanded = reloaded.to_routing_rules()
+            self.assertEqual([r.rule_type for r in expanded], [RuleType.PROCESS_NAME, RuleType.DOMAIN_SUFFIX])
+            self.assertEqual([r.value for r in expanded], ["Safari", "chatgpt.com"])
 
 
 if __name__ == "__main__":

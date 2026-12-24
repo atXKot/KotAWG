@@ -94,10 +94,12 @@ def test_route(
     en = get_language() == "en"
     cleaned = raw_query.strip()
     if not cleaned:
+        import sys
+        app_ext = ".app" if sys.platform == "darwin" else ".exe"
         raise ValueError(
-            "Enter a domain, IP address, or executable (.exe)"
+            f"Enter a domain, IP address, or application ({app_ext})"
             if en
-            else "Введите домен, IP-адрес или имя программы (.exe)"
+            else f"Введите домен, IP-адрес или имя программы ({app_ext})"
         )
 
     # Extract optional :port if user pasted host:port (e.g. dns.google:853 or 8.8.8.8:853)
@@ -114,7 +116,16 @@ def test_route(
             explicit_port = int(port_part)
             query_core = host_part.strip()
 
-    # Detect bare macOS/Unix process name (no dots, no scheme, not IP, e.g. "Steam", "AmneziaVPN", "qbittorrent")
+    # Detect bare macOS/Unix process name (no dots, no scheme, not IP) OR known dotted macOS XPC process
+    # (e.g. com.apple.WebKit.Networking) matching an active PROCESS-NAME rule.
+    is_known_dotted_proc = False
+    if "." in query_core and "://" not in query_core and not is_ip_address(query_core):
+        q_low = query_core.lower()
+        is_known_dotted_proc = q_low.startswith("com.apple.") or any(
+            q_low == r.value.lower()
+            for r in app_config.effective_rules
+            if r.enabled and r.rule_type.value == "PROCESS-NAME"
+        )
     is_bare_process = (
         not is_path_or_app
         and "://" not in query_core
@@ -122,7 +133,7 @@ def test_route(
         and ":" not in query_core
         and not is_ip_address(query_core)
     )
-    is_exe = is_path_or_app or is_bare_process or query_core.lower().endswith(".exe")
+    is_exe = is_path_or_app or is_bare_process or is_known_dotted_proc or query_core.lower().endswith(".exe")
     is_ip = not is_exe and is_ip_address(query_core)
     full_path_query = cleaned if ("\\" in cleaned or "/" in cleaned) else ""
     resolved_ips: list[str] = []
