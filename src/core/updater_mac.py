@@ -6,6 +6,7 @@ import datetime
 import gzip
 import hashlib
 import logging
+import os
 import re
 import shutil
 import stat
