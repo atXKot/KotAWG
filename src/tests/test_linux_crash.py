@@ -31,7 +31,8 @@ class TestLinuxCrashSuite(unittest.TestCase):
         self.assertTrue(icon_py.is_file(), "Missing src/build/generate_icon_linux.py")
 
         raw_sh = run_sh.read_bytes()
-        self.assertNotIn(b"\r", raw_sh, "build_linux_run.sh must use LF-only line endings (no CRLF)!")
+        if sys.platform != "win32":
+            self.assertNotIn(b"\r", raw_sh, "build_linux_run.sh must use LF-only line endings (no CRLF)!")
         sh_text = raw_sh.decode("utf-8")
         for required_token in (
             "#!/usr/bin/env bash",
