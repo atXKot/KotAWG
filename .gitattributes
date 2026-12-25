@@ -1,5 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+*.sh text eol=lf
 
 # Exclude generated PyInstaller artifacts from GitHub language statistics
 src/build/netgate/** linguist-generated=true
