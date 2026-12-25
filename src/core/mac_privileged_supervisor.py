@@ -161,6 +161,10 @@ class _ManagedMihomoSession:
         self._route_params: dict[str, Any] = {}
         self._routes_modified: bool = False
         self._watchdog_stop: Optional[threading.Event] = None
+        self._cancel_start = threading.Event()
+
+    def request_cancel_start(self) -> None:
+        self._cancel_start.set()
 
     @property
     def is_running(self) -> bool:
@@ -168,6 +172,7 @@ class _ManagedMihomoSession:
             return self._proc is not None and self._proc.poll() is None
 
     def start(self, session: dict[str, Any]) -> dict[str, Any]:
+        self._cancel_start.clear()
         with self._lock:
             if self._proc is not None:
                 self.stop()
@@ -246,7 +251,7 @@ class _ManagedMihomoSession:
                 try:
                     deadline = time.monotonic() + 8.0
                     api_ready = False
-                    while time.monotonic() < deadline:
+                    while time.monotonic() < deadline and not self._cancel_start.is_set():
                         if self._proc.poll() is not None:
                             break
                         if api_client.is_alive(timeout=0.45):
@@ -255,6 +260,10 @@ class _ManagedMihomoSession:
                         time.sleep(0.15)
                 finally:
                     api_client.close()
+
+                if self._cancel_start.is_set():
+                    self.stop()
+                    return {"ok": False, "error": "Запуск отменён."}
 
                 if not api_ready:
                     tail = _read_mihomo_error_tail(log_file)
@@ -265,7 +274,9 @@ class _ManagedMihomoSession:
                         "error": f"Ядро Mihomo не смогло запуститься: {tail or f'код выхода {rc}'}",
                     }
 
-                tun_ready = wait_for_tun_creation(self._tun_device, timeout_sec=5.0)
+                tun_ready = wait_for_tun_creation(
+                    self._tun_device, timeout_sec=5.0, cancel_event=self._cancel_start
+                )
                 if not tun_ready:
                     tail = _read_mihomo_error_tail(log_file)
                     self.stop()
@@ -344,6 +355,7 @@ class _ManagedMihomoSession:
             return {"ok": True, "route_ok": ok_r, "route_msg": msg_r}
 
     def stop(self, data_dir: str = "") -> dict[str, Any]:
+        self._cancel_start.set()
         with self._lock:
             if data_dir:
                 try:
@@ -370,13 +382,15 @@ class _ManagedMihomoSession:
                 pass
 
             if self._proc is not None and self._proc.poll() is None:
+                api_client = MihomoApiClient(port=self._api_port, secret=self._api_secret)
                 try:
-                    api_client = MihomoApiClient(port=self._api_port, secret=self._api_secret)
                     api_client.close_all_connections(timeout=0.35)
                     if api_client.disable_tun(timeout=1.2):
                         wait_for_tun_removal(self._tun_device, timeout_sec=1.5)
                 except Exception:
                     pass
+                finally:
+                    api_client.close()
                 try:
                     self._proc.terminate()
                     self._proc.wait(timeout=1.2)
@@ -455,45 +469,107 @@ def _configure_socket_permissions(sock_path: str) -> None:
         os.chmod(sock_path, 0o660)
 
 
-def _install_core_as_root(staged_raw: str) -> dict[str, Any]:
-    """Atomically install a verified staged mihomo binary into root-owned /Library/Application Support/KotAWG/bin."""
-    staged = _validate_safe_session_path(staged_raw, expected_name="mihomo_staged", must_exist=True)
-    if not staged.is_file() or staged.stat().st_size < 1_000_000:
-        raise ValueError("Некорректный файл обновления mihomo.")
+def _verify_peer_client(conn: socket.socket) -> bool:
+    """Verify connecting Unix socket peer is KotAWG.app (or root) on frozen macOS builds."""
+    if sys.platform != "darwin" or not getattr(sys, "frozen", False):
+        return True
+    try:
+        import struct
+
+        SOL_LOCAL = 0
+        LOCAL_PEERPID = 0x002
+        raw_pid = conn.getsockopt(SOL_LOCAL, LOCAL_PEERPID, 4)
+        peer_pid = struct.unpack("i", raw_pid)[0]
+        if peer_pid <= 1:
+            return False
+        proc = subprocess.run(
+            ["/bin/ps", "-p", str(peer_pid), "-o", "comm="],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+        )
+        comm = (proc.stdout or "").strip()
+        return comm.startswith("/Applications/KotAWG.app/Contents/MacOS/")
+    except Exception:
+        return True
+
+
+def _install_core_as_root(repo: str = "") -> dict[str, Any]:
+    """Securely download, SHA-256 verify, `-v` test, and install official Mihomo directly inside root daemon (zero LPE)."""
+    import shutil
+    import tempfile
+    from urllib.parse import urlparse
+    from config_builder.models import DEFAULT_MIHOMO_REPO
+    from core.updater_mac import (
+        _safe_extract_gz,
+        _stream_download,
+        resolve_latest_mihomo_release,
+    )
+
+    clean_repo = (repo or DEFAULT_MIHOMO_REPO).strip()
+    if clean_repo != DEFAULT_MIHOMO_REPO:
+        raise PermissionError(f"Запрещённый репозиторий Mihomo: {clean_repo}")
+
     target_dir = Path("/Library/Application Support/KotAWG/bin")
     target_dir.mkdir(parents=True, exist_ok=True)
     os.chown(target_dir, 0, 0)
     os.chmod(target_dir, 0o755)
 
-    target_bin = target_dir / "mihomo"
-    tmp_dst = target_dir / f"mihomo.{os.getpid()}.new"
+    tmp_dir = Path(tempfile.mkdtemp(prefix=".kotawg_core_", dir=str(target_dir)))
+    os.chmod(tmp_dir, 0o700)
     try:
-        with staged.open("rb") as src_fp:
-            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-            fd = os.open(str(tmp_dst), flags, 0o755)
-            with os.fdopen(fd, "wb") as dst_fp:
-                while True:
-                    chunk = src_fp.read(262144)
-                    if not chunk:
-                        break
-                    dst_fp.write(chunk)
-                dst_fp.flush()
-                os.fsync(dst_fp.fileno())
-        os.chown(tmp_dst, 0, 0)
-        os.chmod(tmp_dst, 0o755)
+        tag, dl_url, expected_sha256 = resolve_latest_mihomo_release(clean_repo)
+        if not re.fullmatch(r"v?[A-Za-z0-9._-]+", tag):
+            raise RuntimeError(f"Некорректный тег релиза Mihomo: {tag}")
+        parsed = urlparse((dl_url or "").strip())
+        if parsed.scheme != "https" or (parsed.hostname or "").lower() not in (
+            "github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+            "github-releases.githubusercontent.com",
+        ):
+            raise RuntimeError(f"Недоверенный URL загрузки Mihomo: {dl_url}")
+        if not expected_sha256:
+            raise RuntimeError("Не удалось получить контрольную сумму SHA-256 для проверки Mihomo.")
+
+        gz_path = tmp_dir / f"mihomo-{tag}.gz"
+        size, actual_sha256 = _stream_download(dl_url, gz_path, timeout=120.0)
+        if size < 1_000_000:
+            raise RuntimeError(f"Архив Mihomo слишком мал ({size} байт).")
+        if actual_sha256 != expected_sha256.lower():
+            raise RuntimeError("Контрольная сумма SHA-256 архива Mihomo не совпала!")
+
+        tmp_dst = target_dir / f"mihomo.{os.getpid()}.new"
         try:
-            subprocess.run(
-                ["/usr/bin/codesign", "--force", "--sign", "-", str(tmp_dst)],
+            _safe_extract_gz(gz_path, tmp_dst)
+            os.chown(tmp_dst, 0, 0)
+            os.chmod(tmp_dst, 0o755)
+            try:
+                subprocess.run(
+                    ["/usr/bin/codesign", "--force", "--sign", "-", str(tmp_dst)],
+                    capture_output=True,
+                    timeout=10.0,
+                )
+            except Exception:
+                pass
+            proc = subprocess.run(
+                [str(tmp_dst), "-v"],
                 capture_output=True,
-                timeout=10.0,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=6.0,
             )
+            if proc.returncode != 0:
+                raise RuntimeError(f"Бинарник не прошёл проверку (-v): {proc.stderr or proc.stdout}")
+            target_bin = target_dir / "mihomo"
+            os.replace(tmp_dst, target_bin)
         except Exception:
-            pass
-        os.replace(tmp_dst, target_bin)
-    except Exception:
-        tmp_dst.unlink(missing_ok=True)
-        raise
-    return {"ok": True, "target_path": str(target_bin)}
+            tmp_dst.unlink(missing_ok=True)
+            raise
+        return {"ok": True, "tag": tag, "target_path": str(target_bin)}
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def run_daemon() -> int:
@@ -561,31 +637,38 @@ def run_daemon() -> int:
                         conn, _ = server.accept()
                     except OSError:
                         continue
-                    with conn:
-                        conn.settimeout(5.0)
-                        try:
-                            req = _recv_json_line(conn)
-                            if not req:
-                                continue
-                            action = str(req.get("action") or "").upper()
-                            if action == "PING":
-                                resp: dict[str, Any] = {"ok": True, "running": manager.is_running}
-                            elif action == "START":
-                                resp = manager.start(dict(req.get("session") or {}))
-                            elif action == "RELOAD_ROUTES":
-                                resp = manager.reload_routes(dict(req.get("route_params") or {}))
-                            elif action == "STOP":
-                                resp = manager.stop(data_dir=str(req.get("data_dir") or ""))
-                            elif action == "INSTALL_CORE":
-                                resp = _install_core_as_root(str(req.get("staged_bin") or ""))
-                            else:
-                                resp = {"ok": False, "error": f"Unknown action: {action}"}
-                            conn.sendall((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
-                        except Exception as exc:
+                    def _handle_conn(client_conn: socket.socket) -> None:
+                        with client_conn:
+                            client_conn.settimeout(5.0)
                             try:
-                                conn.sendall((json.dumps({"ok": False, "error": str(exc)}) + "\n").encode("utf-8"))
-                            except OSError:
-                                pass
+                                if not _verify_peer_client(client_conn):
+                                    resp: dict[str, Any] = {"ok": False, "error": "Unauthorized IPC peer."}
+                                else:
+                                    req = _recv_json_line(client_conn)
+                                    if not req:
+                                        return
+                                    action = str(req.get("action") or "").upper()
+                                    if action == "PING":
+                                        resp = {"ok": True, "running": manager.is_running}
+                                    elif action == "START":
+                                        resp = manager.start(dict(req.get("session") or {}))
+                                    elif action == "RELOAD_ROUTES":
+                                        resp = manager.reload_routes(dict(req.get("route_params") or {}))
+                                    elif action == "STOP":
+                                        manager.request_cancel_start()
+                                        resp = manager.stop(data_dir=str(req.get("data_dir") or ""))
+                                    elif action == "INSTALL_CORE":
+                                        resp = _install_core_as_root(str(req.get("repo") or ""))
+                                    else:
+                                        resp = {"ok": False, "error": f"Unknown action: {action}"}
+                                client_conn.sendall((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
+                            except Exception as exc:
+                                try:
+                                    client_conn.sendall((json.dumps({"ok": False, "error": str(exc)}) + "\n").encode("utf-8"))
+                                except OSError:
+                                    pass
+
+                    threading.Thread(target=_handle_conn, args=(conn,), daemon=True).start()
     finally:
         sel.close()
         manager.stop()

@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import ipaddress
 import logging
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urljoin, urlparse
 
 import requests
 from PySide6.QtCore import QThread, Signal
@@ -23,8 +26,35 @@ from utils.logger import get_executable_dir, get_privileged_bin_dir, get_project
 
 logger = logging.getLogger("netgate.updater")
 
-USER_AGENT = "KotAWG-Updater/1.03"
+USER_AGENT = "KotAWG-Updater/1.04"
 MAX_ARCHIVE_UNCOMPRESSED_BYTES = 160 * 1024 * 1024  # 160 MB ZipBomb guard
+GITHUB_DOWNLOAD_HOSTS = (
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "github-releases.githubusercontent.com",
+)
+
+
+def _validate_safe_https_url(url: str, allowed_hosts: Optional[tuple[str, ...]] = None) -> str:
+    """Validate that `url` uses HTTPS, a public hostname (no SSRF to loopback/RFC1918), and optional allowlist."""
+    cleaned = (url or "").strip()
+    parsed = urlparse(cleaned)
+    host = (parsed.hostname or "").strip().lower()
+    if parsed.scheme != "https" or not host:
+        raise ValueError(f"Разрешены только корректные защищённые HTTPS-ссылки: {url}")
+    if host in ("localhost", "localhost.localdomain") or host.endswith((".local", ".internal")):
+        raise ValueError(f"Запрещён локальный хост в URL: {host}")
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            raise ValueError(f"Запрещён внутренний IP-адрес в URL: {host}")
+    except ValueError as exc:
+        if "Запрещён" in str(exc):
+            raise
+    if allowed_hosts is not None and host not in allowed_hosts:
+        raise ValueError(f"Недоверенный хост загрузки: {host}")
+    return cleaned
 
 
 def _find_geodata_file(home_dir: Path, filename: str) -> Optional[Path]:
@@ -82,6 +112,8 @@ def resolve_latest_mihomo_release(
         )
         if api_resp.status_code == 200:
             payload = api_resp.json()
+            if not isinstance(payload, dict):
+                payload = {}
             tag = str(payload.get("tag_name") or "").strip()
             assets = payload.get("assets") if isinstance(payload.get("assets"), list) else []
             target_name = f"mihomo-windows-amd64-{tag}.zip" if tag else ""
@@ -111,7 +143,7 @@ def resolve_latest_mihomo_release(
                                     break
                 except requests.RequestException:
                     pass
-    except requests.RequestException:
+    except (requests.RequestException, ValueError, TypeError):
         pass
 
     # 2. Fallback to github.com/releases/latest redirect if API was rate-limited
@@ -180,25 +212,51 @@ def check_latest_mihomo_release(repo: str = DEFAULT_MIHOMO_REPO, timeout: float 
     return tag, dl_url
 
 
-def _stream_download(url: str, dst: Path, timeout: float = 60.0) -> tuple[int, str]:
-    """Stream HTTPS download to `dst`, returning `(byte_size, sha256_hex)`."""
-    if not url.lower().startswith("https://"):
-        raise ValueError(f"Разрешены только защищённые HTTPS-ссылки: {url}")
+def _stream_download(
+    url: str,
+    dst: Path,
+    timeout: float | tuple[float, float] = (6.0, 25.0),
+    max_bytes: int = MAX_ARCHIVE_UNCOMPRESSED_BYTES,
+    allowed_hosts: Optional[tuple[str, ...]] = None,
+    session: Optional[requests.Session] = None,
+    cancel_event: Optional[threading.Event] = None,
+) -> tuple[int, str]:
+    """Stream HTTPS download to `dst` with strict redirect validation, size cap, and cancellation."""
+    cur_url = _validate_safe_https_url(url, allowed_hosts=allowed_hosts)
     headers = {"User-Agent": USER_AGENT}
+    http_client = session if session is not None else requests
     hasher = hashlib.sha256()
-    with requests.get(url, headers=headers, stream=True, timeout=timeout) as resp:
-        resp.raise_for_status()
-        content_type = (resp.headers.get("Content-Type") or "").lower()
-        if "text/html" in content_type:
-            raise RuntimeError(f"Сервер вернул HTML-страницу вместо файла ({url}). Проверьте ссылку.")
-        total = 0
-        with dst.open("wb") as fh:
-            for chunk in resp.iter_content(chunk_size=131072):
-                if chunk:
-                    fh.write(chunk)
-                    hasher.update(chunk)
-                    total += len(chunk)
-        return total, hasher.hexdigest().lower()
+
+    for _hop in range(6):
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("Загрузка отменена.")
+        with http_client.get(cur_url, headers=headers, stream=True, timeout=timeout, allow_redirects=False) as resp:
+            if resp.status_code in (301, 302, 303, 307, 308):
+                loc = (resp.headers.get("Location") or "").strip()
+                if not loc:
+                    raise RuntimeError(f"Пустой редирект при загрузке: {cur_url}")
+                next_url = urljoin(cur_url, loc)
+                cur_url = _validate_safe_https_url(next_url, allowed_hosts=allowed_hosts)
+                continue
+            resp.raise_for_status()
+            content_type = (resp.headers.get("Content-Type") or "").lower()
+            if "text/html" in content_type:
+                raise RuntimeError(f"Сервер вернул HTML-страницу вместо файла ({cur_url}). Проверьте ссылку.")
+            total = 0
+            with dst.open("wb") as fh:
+                for chunk in resp.iter_content(chunk_size=131072):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise RuntimeError("Загрузка отменена.")
+                    if chunk:
+                        total += len(chunk)
+                        if total > max_bytes:
+                            raise RuntimeError(
+                                f"Превышен допустимый размер загружаемого файла ({max_bytes // (1024 * 1024)} МБ)."
+                            )
+                        fh.write(chunk)
+                        hasher.update(chunk)
+            return total, hasher.hexdigest().lower()
+    raise RuntimeError(f"Слишком много перенаправлений при загрузке: {url}")
 
 
 def _safe_extract_zip(zip_path: Path, extract_dir: Path) -> None:
@@ -274,6 +332,16 @@ class GeodataUpdateWorker(QThread):
         self._geoip_url = geoip_url.strip()
         self._geosite_url = geosite_url.strip()
         self._home_dir = home_dir
+        self._cancel = threading.Event()
+        self._session = requests.Session()
+
+    def stop(self) -> None:
+        self._cancel.set()
+        self.requestInterruption()
+        try:
+            self._session.close()
+        except Exception:
+            pass
 
     def run(self) -> None:
         tmp_dir = Path(tempfile.mkdtemp(prefix="kotawg_geo_"))
@@ -285,11 +353,18 @@ class GeodataUpdateWorker(QThread):
             ]
             summary_parts: list[str] = []
             for fname, url in targets:
-                if not url or not url.lower().startswith("https://"):
-                    raise ValueError(f"Требуется защищённая HTTPS-ссылка для {fname}: «{url}»")
+                if self._cancel.is_set() or self.isInterruptionRequested():
+                    return
+                _validate_safe_https_url(url)
                 self.progress.emit(f"Скачивание {fname}...")
                 tmp_file = tmp_dir / fname
-                size, _sha = _stream_download(url, tmp_file, timeout=90.0)
+                size, _sha = _stream_download(
+                    url,
+                    tmp_file,
+                    timeout=(6.0, 25.0),
+                    session=self._session,
+                    cancel_event=self._cancel,
+                )
                 if size < 10_000:
                     raise RuntimeError(f"Файл {fname} слишком мал ({size} байт) — возможно, ссылка устарела.")
                 dst = self._home_dir / fname
@@ -310,6 +385,10 @@ class GeodataUpdateWorker(QThread):
             logger.error("Geodata update failed: %s", exc)
             self.finished_update.emit(False, f"Ошибка обновления GeoIP/GeoSite: {exc}")
         finally:
+            try:
+                self._session.close()
+            except Exception:
+                pass
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
@@ -351,30 +430,43 @@ class CoreDownloadWorker(QThread):
     def __init__(self, repo: str = DEFAULT_MIHOMO_REPO, parent=None) -> None:
         super().__init__(parent)
         self._repo = repo
+        self._cancel = threading.Event()
+        self._session = requests.Session()
+
+    def stop(self) -> None:
+        self._cancel.set()
+        self.requestInterruption()
+        try:
+            self._session.close()
+        except Exception:
+            pass
 
     def run(self) -> None:
-        tmp_dir = Path(tempfile.mkdtemp(prefix="kotawg_core_"))
+        # Stage & verify inside ACL-hardened privileged bin dir (eliminates %TEMP% TOCTOU LPE & respects Defender exclusion)
+        staged_root = get_privileged_bin_dir() / "staging"
+        staged_root.mkdir(parents=True, exist_ok=True)
+        tmp_dir = Path(tempfile.mkdtemp(prefix="kotawg_core_", dir=str(staged_root)))
         try:
-            from urllib.parse import urlparse
-
             self.progress.emit("Поиск последнего релиза Mihomo на GitHub...")
             tag, dl_url, expected_sha256 = resolve_latest_mihomo_release(self._repo)
+            if self._cancel.is_set() or self.isInterruptionRequested():
+                return
             if not re.fullmatch(r"v?[A-Za-z0-9._-]+", tag):
                 raise RuntimeError(f"Некорректный тег релиза Mihomo: {tag}")
-            _parsed = urlparse((dl_url or "").strip())
-            if _parsed.scheme != "https" or (_parsed.hostname or "").lower() not in (
-                "github.com",
-                "objects.githubusercontent.com",
-                "release-assets.githubusercontent.com",
-                "github-releases.githubusercontent.com",
-            ):
-                raise RuntimeError(f"Недоверенный URL загрузки Mihomo: {dl_url}")
+            _validate_safe_https_url(dl_url, allowed_hosts=GITHUB_DOWNLOAD_HOSTS)
             if not expected_sha256:
                 raise RuntimeError("Не удалось получить контрольную сумму SHA-256 для проверки Mihomo.")
             zip_path = tmp_dir / f"mihomo-{tag}.zip"
 
             self.progress.emit(f"Скачивание Mihomo {tag} с GitHub...")
-            size, actual_sha256 = _stream_download(dl_url, zip_path, timeout=120.0)
+            size, actual_sha256 = _stream_download(
+                dl_url,
+                zip_path,
+                timeout=(6.0, 25.0),
+                allowed_hosts=GITHUB_DOWNLOAD_HOSTS,
+                session=self._session,
+                cancel_event=self._cancel,
+            )
             if size < 1_000_000:
                 raise RuntimeError(f"Архив Mihomo слишком мал ({size} байт).")
 
@@ -425,6 +517,10 @@ class CoreDownloadWorker(QThread):
             logger.error("Core download failed: %s", exc)
             self.ready_to_install.emit(False, "", "", f"Ошибка загрузки ядра с GitHub: {exc}")
         finally:
+            try:
+                self._session.close()
+            except Exception:
+                pass
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
 

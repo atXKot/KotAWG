@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import math
 import os
+import subprocess
+import sys
 import tempfile
-import urllib.request
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import (
@@ -23,7 +24,23 @@ from PySide6.QtGui import (
     QPolygonF,
     QRadialGradient,
 )
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
+
+
+def _open_external_url(url: str) -> None:
+    """Open URL safely (via explorer.exe on elevated Windows so browser launches at Medium IL, with clipboard fallback)."""
+    if sys.platform == "win32":
+        try:
+            explorer = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "explorer.exe")
+            subprocess.Popen([explorer, url], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return
+        except OSError:
+            pass
+    if not QDesktopServices.openUrl(QUrl(url)):
+        try:
+            QApplication.clipboard().setText(url)
+        except Exception:
+            pass
 
 from ui.theme import ThemePalette, paint_paw_emblem
 from utils.logger import get_executable_dir, get_project_root
@@ -420,7 +437,7 @@ class AtXKotLogoWidget(QWidget):
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            QDesktopServices.openUrl(QUrl(self._URL))
+            _open_external_url(self._URL)
             event.accept()
             return
         super().mousePressEvent(event)
@@ -554,7 +571,7 @@ class AboutPage(QWidget):
         self._github_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._github_btn.setToolTip("https://github.com/atXKot/KotAWG")
         self._github_btn.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl("https://github.com/atXKot/KotAWG"))
+            lambda: _open_external_url("https://github.com/atXKot/KotAWG")
         )
         links_row.addWidget(self._github_btn)
 
@@ -563,7 +580,7 @@ class AboutPage(QWidget):
         self._tg_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._tg_btn.setToolTip("https://t.me/atXKot")
         self._tg_btn.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl("https://t.me/atXKot"))
+            lambda: _open_external_url("https://t.me/atXKot")
         )
         links_row.addWidget(self._tg_btn)
         links_row.addStretch()
@@ -605,7 +622,7 @@ class AboutPage(QWidget):
             )
             self._qr_btn.setIconSize(self._qr_btn.size())
         self._qr_btn.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl("https://pay.cloudtips.ru/p/85f7ab4d"))
+            lambda: _open_external_url("https://pay.cloudtips.ru/p/85f7ab4d")
         )
         qr_layout.addWidget(self._qr_btn)
         thanks_layout.addWidget(self._qr_frame, 0, Qt.AlignmentFlag.AlignHCenter)

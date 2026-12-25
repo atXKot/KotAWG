@@ -139,10 +139,14 @@ class TrafficStatsStore:
             self._hourly.pop(h, None)
 
     def _write_payload_to_disk(self, payload_json: str) -> None:
+        tmp: Path | None = None
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._path.with_name(f"{self._path.name}.{os.getpid()}.tmp")
-            tmp.write_text(payload_json, encoding="utf-8")
+            tmp = self._path.with_name(f"{self._path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            with tmp.open("w", encoding="utf-8") as fp:
+                fp.write(payload_json)
+                fp.flush()
+                os.fsync(fp.fileno())
             for attempt in range(4):
                 try:
                     tmp.replace(self._path)
@@ -154,6 +158,8 @@ class TrafficStatsStore:
                         return
                     time.sleep(0.035 * (attempt + 1))
         except Exception as exc:
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
             logger.debug("Failed to save traffic_stats.json: %s", exc)
 
     def save(self, force: bool = False) -> None:
@@ -165,7 +171,7 @@ class TrafficStatsStore:
                 prev_thread.join(timeout=2.0)
 
         payload_json: str | None = None
-        run_async = False
+        bg_thread: threading.Thread | None = None
         with self._lock:
             if not self._dirty and not force:
                 return
@@ -183,23 +189,24 @@ class TrafficStatsStore:
             self._last_save_ts = now
             if not force:
                 self._saving_async = True
-                run_async = True
+                snap = payload_json
+
+                def _bg_save() -> None:
+                    try:
+                        self._write_payload_to_disk(snap)
+                    finally:
+                        with self._lock:
+                            self._saving_async = False
+                            if self._save_thread is threading.current_thread():
+                                self._save_thread = None
+
+                bg_thread = threading.Thread(target=_bg_save, name="TrafficStatsSave", daemon=True)
+                self._save_thread = bg_thread
 
         if payload_json is None:
             return
-        if run_async:
-            def _bg_save() -> None:
-                try:
-                    self._write_payload_to_disk(payload_json)
-                finally:
-                    with self._lock:
-                        self._saving_async = False
-                        self._save_thread = None
-
-            t = threading.Thread(target=_bg_save, name="TrafficStatsSave", daemon=True)
-            with self._lock:
-                self._save_thread = t
-            t.start()
+        if bg_thread is not None:
+            bg_thread.start()
         else:
             self._write_payload_to_disk(payload_json)
 
@@ -274,7 +281,13 @@ class TrafficStatsStore:
                         vpn_tx += b[3]
 
             if reset_info and reset_min >= window_start_min:
-                sub = reset_info.get("sub") or [0, 0, 0, 0]
+                reset_hour = reset_min // 60
+                # If the reset hour has been rolled into _hourly, subtract the full pre-reset portion of that hour;
+                # otherwise only cur_min (still in _buckets) needs to be subtracted.
+                if period != "1h" and reset_hour in self._hourly:
+                    sub = reset_info.get("sub_hour") or reset_info.get("sub") or [0, 0, 0, 0]
+                else:
+                    sub = reset_info.get("sub") or [0, 0, 0, 0]
                 ru_rx = max(0, ru_rx - int(sub[0]))  # type: ignore[index]
                 ru_tx = max(0, ru_tx - int(sub[1]))  # type: ignore[index]
                 vpn_rx = max(0, vpn_rx - int(sub[2]))  # type: ignore[index]
@@ -287,11 +300,22 @@ class TrafficStatsStore:
         """Reset only the specified period ('1h', '1d', or '1m') without affecting other periods."""
         with self._lock:
             cur_min = int(time.time() // 60)
+            cur_hour = cur_min // 60
             cur_bucket = self._buckets.get(cur_min, [0, 0, 0, 0])
-            # Also subtract any same-hour rolled-up bucket if ever present
+            # Pre-compute full same-hour traffic <= cur_min so rolling up the hour 2h later never resurrects reset bytes!
+            hour_sub = [0, 0, 0, 0]
+            existing_hr = self._hourly.get(cur_hour)
+            if existing_hr:
+                for i in range(4):
+                    hour_sub[i] += int(existing_hr[i])
+            for m, vals in self._buckets.items():
+                if m // 60 == cur_hour and m <= cur_min:
+                    for i in range(4):
+                        hour_sub[i] += int(vals[i])
             self._resets[period] = {
                 "cutoff_min": cur_min,
                 "sub": [int(cur_bucket[0]), int(cur_bucket[1]), int(cur_bucket[2]), int(cur_bucket[3])],
+                "sub_hour": hour_sub,
             }
             self._dirty = True
             self._invalidate_cache()

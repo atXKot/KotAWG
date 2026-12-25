@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Optional
 
 import psutil
@@ -214,10 +215,17 @@ def _run_powershell_json(
         return None
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     run_env = {**os.environ, **(env_vars or {})} if env_vars else None
+    ps_exe = str(
+        Path(os.environ.get("SystemRoot", r"C:\Windows"))
+        / "System32"
+        / "WindowsPowerShell"
+        / "v1.0"
+        / "powershell.exe"
+    )
     try:
         proc = subprocess.run(
             [
-                "powershell.exe",
+                ps_exe,
                 "-NoProfile",
                 "-NonInteractive",
                 "-ExecutionPolicy",

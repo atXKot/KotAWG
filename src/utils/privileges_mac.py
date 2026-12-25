@@ -44,7 +44,12 @@ def relaunch_as_admin(extra_args: Optional[list[str]] = None) -> bool:
     if extra_args:
         cmd_parts.extend(extra_args)
 
-    shell_cmd = " ".join(shlex.quote(p) for p in cmd_parts) + " >/dev/null 2>&1 &"
+    data_dir = str(get_app_data_dir())
+    shell_cmd = (
+        f"KOTAWG_DATA_DIR={shlex.quote(data_dir)} "
+        + " ".join(shlex.quote(p) for p in cmd_parts)
+        + " >/dev/null 2>&1 &"
+    )
     apple_script = (
         f'do shell script "{_escape_applescript_string(shell_cmd)}" '
         'with administrator privileges with prompt "KotAWG требует права администратора для управления виртуальным интерфейсом (utun) и маршрутами."'

@@ -101,12 +101,15 @@ def sanitize_domain(raw: str) -> str:
     if not text:
         raise ValueError("Пустое значение домена")
 
+    if text.startswith("//"):
+        text = "https:" + text
+
     if "://" in text:
         parsed = urlparse(text)
         text = parsed.hostname or ""
     else:
-        # Strip path if pasted without scheme (e.g. youtube.com/watch?v=...)
-        text = text.split("/")[0]
+        # Strip path, query, or fragment if pasted without scheme (e.g. youtube.com?a=1, example.com#top)
+        text = re.split(r"[/?#]", text, maxsplit=1)[0]
         # Reject bare IPv4/IPv6 before splitting on ':' so IPv6 isn't truncated to its first hextet
         if is_ip_address(text):
             raise ValueError(f"Ожидался домен, получен IP-адрес: {raw}")

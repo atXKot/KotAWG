@@ -214,6 +214,8 @@ def _classify_list_entry(raw: str) -> tuple[RuleType, str]:
     text = raw.split("#", 1)[0].strip()
     if not text:
         raise ValueError("empty")
+    if text.lower().startswith("app:"):
+        return RuleType.PROCESS_NAME, normalize_process_name(text[4:])
     if is_ip_address(text) or is_cidr(text):
         return RuleType.IP_CIDR, normalize_cidr(text)
     if text.lower().endswith((".exe", ".app")):
@@ -224,7 +226,7 @@ def _classify_list_entry(raw: str) -> tuple[RuleType, str]:
 
 
 def parse_routing_list_entries(lines: list[str]) -> tuple[list[str], int, int, list[str]]:
-    """Parse multiline domain/IP entries into deduplicated normalized strings plus counts."""
+    """Parse multiline domain/IP/app entries into deduplicated normalized strings plus counts."""
     normalized: list[str] = []
     seen: set[str] = set()
     domain_count = 0
@@ -240,11 +242,16 @@ def parse_routing_list_entries(lines: list[str]) -> tuple[list[str], int, int, l
         except ValueError:
             invalid.append(stripped)
             continue
-        key = clean.lower()
+        # Preserve macOS app names with spaces or dots (e.g. "Google Chrome.app" -> "app:Google Chrome")
+        # so they survive serialization round-trips without being misclassified as invalid domains!
+        stored = clean
+        if rt == RuleType.PROCESS_NAME and not clean.lower().endswith(".exe") and (" " in clean or "." in clean):
+            stored = f"app:{clean}"
+        key = f"{rt.value}:{clean.lower()}"
         if key in seen:
             continue
         seen.add(key)
-        normalized.append(clean)
+        normalized.append(stored)
         if rt == RuleType.IP_CIDR:
             ip_count += 1
         elif rt in (RuleType.DOMAIN, RuleType.DOMAIN_SUFFIX):

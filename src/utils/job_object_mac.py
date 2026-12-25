@@ -24,14 +24,19 @@ class ProcessJobObject:
         return False
 
     def close(self) -> None:
-        """Terminate any tracked child process groups cleanly."""
+        """Terminate any tracked child process groups cleanly (SIGTERM -> SIGKILL fallback)."""
         for pid in list(self._pids):
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except ProcessLookupError:
-                continue
-            except PermissionError:
-                continue
-            except OSError:
-                continue
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    if hasattr(os, "killpg"):
+                        os.killpg(pid, sig)
+                    else:
+                        os.kill(pid, sig)
+                except ProcessLookupError:
+                    break
+                except (PermissionError, OSError):
+                    try:
+                        os.kill(pid, sig)
+                    except (ProcessLookupError, PermissionError, OSError):
+                        break
         self._pids.clear()

@@ -156,16 +156,35 @@ class GeoSourcesDialog(QDialog):
         self._geosite_edit.setText(DEFAULT_GEOSITE_URL)
 
     def _save(self) -> None:
+        import ipaddress
+        from urllib.parse import urlparse
+
         en = get_language() == "en"
         u1 = self._geoip_edit.text().strip()
         u2 = self._geosite_edit.text().strip()
-        if not u1.lower().startswith("https://") or not u2.lower().startswith("https://"):
+
+        def _is_valid_https(u: str) -> bool:
+            p = urlparse(u)
+            host = (p.hostname or "").strip().lower()
+            if p.scheme != "https" or not host:
+                return False
+            if host in ("localhost", "localhost.localdomain") or host.endswith((".local", ".internal")):
+                return False
+            try:
+                ip = ipaddress.ip_address(host)
+                if ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved:
+                    return False
+            except ValueError:
+                pass
+            return True
+
+        if not _is_valid_https(u1) or not _is_valid_https(u2):
             QMessageBox.warning(
                 self,
                 "Invalid URL" if en else "Некорректная ссылка",
-                "Both URLs must use secure https://."
+                "Both URLs must be valid public https:// addresses."
                 if en
-                else "Обе ссылки должны начинаться с защищённого https://.",
+                else "Обе ссылки должны быть корректными публичными https:// адресами.",
             )
             return
         self.accept()

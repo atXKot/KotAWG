@@ -1179,11 +1179,13 @@ class RoutingPage(QWidget):
             return
         if self._route_worker is not None and self._route_worker.isRunning():
             return
+        import copy
+
         self._test_btn.setEnabled(False)
         worker = _RouteTestWorker(
             {
                 "raw_query": query,
-                "app_config": self._config,
+                "app_config": copy.deepcopy(self._config),
                 "physical_interface": self._physical_interface,
                 "gateway_running": self._gateway_running,
                 "external_vpn_interface": self._external_vpn_interface,
@@ -1235,25 +1237,33 @@ class RoutingPage(QWidget):
         )
         self._verdict_node.setText(res.egress_node)
 
-        ips_str = ", ".join(res.resolved_ips) if res.resolved_ips else "—"
+        import html
+
+        ips_str = html.escape(", ".join(res.resolved_ips) if res.resolved_ips else "—")
+        q_esc = html.escape(str(res.normalized_query))
+        rule_esc = html.escape(str(res.matched_rule))
+        layer_esc = html.escape(str(res.layer_name))
+        iface_esc = html.escape(str(res.egress_interface))
+        dns_esc = html.escape(str(res.dns_resolver))
+        notes_esc = html.escape(str(res.notes)) if res.notes else ""
         if en:
             lines = [
-                f"<b>Target:</b> {res.normalized_query}   |   <b>IP:</b> {ips_str}",
-                f"<b>Matched rule:</b> <code>{res.matched_rule}</code> ({res.layer_name})",
-                f"<b>Egress interface:</b> {res.egress_interface}",
-                f"<b>DNS resolver:</b> {res.dns_resolver}",
+                f"<b>Target:</b> {q_esc}   |   <b>IP:</b> {ips_str}",
+                f"<b>Matched rule:</b> <code>{rule_esc}</code> ({layer_esc})",
+                f"<b>Egress interface:</b> {iface_esc}",
+                f"<b>DNS resolver:</b> {dns_esc}",
             ]
-            if res.notes:
-                lines.append(f"<b>Note:</b> {res.notes}")
+            if notes_esc:
+                lines.append(f"<b>Note:</b> {notes_esc}")
         else:
             lines = [
-                f"<b>Объект:</b> {res.normalized_query}   |   <b>IP:</b> {ips_str}",
-                f"<b>Сработавшее правило:</b> <code>{res.matched_rule}</code> ({res.layer_name})",
-                f"<b>Интерфейс выхода:</b> {res.egress_interface}",
-                f"<b>DNS-резолвер:</b> {res.dns_resolver}",
+                f"<b>Объект:</b> {q_esc}   |   <b>IP:</b> {ips_str}",
+                f"<b>Сработавшее правило:</b> <code>{rule_esc}</code> ({layer_esc})",
+                f"<b>Интерфейс выхода:</b> {iface_esc}",
+                f"<b>DNS-резолвер:</b> {dns_esc}",
             ]
-            if res.notes:
-                lines.append(f"<b>Примечание:</b> {res.notes}")
+            if notes_esc:
+                lines.append(f"<b>Примечание:</b> {notes_esc}")
         self._verdict_details.setText("<br>".join(lines))
         self._result_frame.show()
 

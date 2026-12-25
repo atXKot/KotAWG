@@ -404,7 +404,9 @@ if ($phys) {
         existing_backup["vpn_dns_prefixes"] = list(dict.fromkeys(prev_dns + vpn_dns_prefixes))
 
     try:
-        bf.write_text(json.dumps(existing_backup, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_bf = bf.with_name(f"{bf.name}.{os.getpid()}.tmp")
+        tmp_bf.write_text(json.dumps(existing_backup, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp_bf, bf)
     except Exception:
         pass
 
@@ -884,9 +886,10 @@ if ($env:NG_HM_JSON) {{
 }}
 Clear-DnsClientCache
 
-# 5. Fast safety net: if physical adapter ever lost its On-link LAN subnet route, auto-restart it cleanly
+# 5. Fast safety net: if an UP physical adapter ever lost its On-link LAN subnet route, auto-restart it cleanly
 if ($env:NG_PHYS) {{
-    $physNow = Get-NetIPInterface -InterfaceAlias $env:NG_PHYS -AddressFamily IPv4
+    $physAd = Get-NetAdapter -Name $env:NG_PHYS -ErrorAction SilentlyContinue
+    $physNow = if ($physAd -and $physAd.Status -eq 'Up') {{ Get-NetIPInterface -InterfaceAlias $env:NG_PHYS -AddressFamily IPv4 }} else {{ $null }}
     if ($physNow) {{
         $hasOnLink = [bool](Get-NetRoute -PolicyStore ActiveStore -InterfaceIndex $physNow.ifIndex -AddressFamily IPv4 |
             Where-Object {{ $_.NextHop -eq '0.0.0.0' -and $_.DestinationPrefix -notlike '224.*' -and $_.DestinationPrefix -ne '255.255.255.255/32' }})

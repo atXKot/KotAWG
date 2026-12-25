@@ -679,23 +679,29 @@ class GatewayEngine:
             self._process = None
             self._release_job()
 
-            # 4. Guarantee no orphaned child mihomo.exe keeps KotAWG alive (target exact PID first)
+            # 4. Guarantee no orphaned child mihomo.exe keeps KotAWG alive (never kill unrelated third-party Mihomo)
             if is_tun_adapter_present(TUN_DEVICE_NAME) and sys.platform == "win32":
-                taskkill_exe = str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe")
-                kill_cmd = (
-                    [taskkill_exe, "/PID", str(proc_pid), "/T", "/F"]
-                    if proc_pid
-                    else [taskkill_exe, "/IM", "mihomo.exe", "/F"]
-                )
-                try:
-                    subprocess.run(
-                        kill_cmd,
-                        capture_output=True,
-                        timeout=2.0,
-                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                    )
-                except Exception:
-                    pass
+                import psutil as _psutil
+
+                killed_any = False
+                if proc_pid:
+                    try:
+                        p = _psutil.Process(proc_pid)
+                        if "mihomo" in p.name().lower():
+                            p.kill()
+                            killed_any = True
+                    except Exception:
+                        pass
+                if not killed_any:
+                    cfg_marker = str(self._runtime_config_path).lower()
+                    for p in _psutil.process_iter(["pid", "name", "cmdline"]):
+                        try:
+                            if (p.info.get("name") or "").lower() == "mihomo.exe":
+                                cmd_str = " ".join(p.info.get("cmdline") or ()).lower()
+                                if cfg_marker in cmd_str or "kotawg" in cmd_str:
+                                    p.kill()
+                        except Exception:
+                            continue
 
             removed = wait_for_tun_removal(TUN_DEVICE_NAME, timeout_sec=2.0)
             if not removed:

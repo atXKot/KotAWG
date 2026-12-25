@@ -1,8 +1,8 @@
-; Inno Setup 6 script for KotAWG Windows 11 Network Gateway (v1.03)
-; Produces: dist\KotAWG_1.03_Windows_x64.exe
+; Inno Setup 6 script for KotAWG Windows 11 Network Gateway (v1.04)
+; Produces: dist\KotAWG_1.04_Windows_x64.exe
 
 #define MyAppName "KotAWG"
-#define MyAppVersion "1.03"
+#define MyAppVersion "1.04"
 #define MyAppPublisher "atXKot"
 #define MyAppExeName "KotAWG.exe"
 #define MyAppDescription "KotAWG — Split-Tunneling Gateway for AmneziaVPN"
@@ -13,7 +13,7 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-VersionInfoVersion=1.0.3.0
+VersionInfoVersion=1.0.4.0
 VersionInfoCompany=atXKot
 VersionInfoDescription={#MyAppDescription}
 VersionInfoProductName={#MyAppName}
@@ -57,31 +57,45 @@ Name: "{group}\Удалить {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon; Comment: "{#MyAppDescription}"
 
 [Run]
+; Harden C:\ProgramData\KotAWG\bin ACL so standard Users cannot write/hijack mihomo.exe (prevents LPE)
+Filename: "powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ""$d = Join-Path $env:ProgramData 'KotAWG\bin'; New-Item -ItemType Directory -Force -Path $d | Out-Null; & icacls $d /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null"""; Flags: runhidden waituntilterminated
 ; Configure elevated Task Scheduler autostart (required for UAC apps on Windows 11)
 Filename: "schtasks.exe"; Parameters: "/Create /F /RL HIGHEST /SC ONLOGON /TN ""KotAWG AutoStart"" /TR ""\""{app}\{#MyAppExeName}\"" --minimized"""; Tasks: autostart; Flags: runhidden waituntilterminated
 ; Launch KotAWG right after installation
 Filename: "{app}\{#MyAppExeName}"; Description: "Запустить {#MyAppName} сейчас"; Flags: nowait postinstall skipifsilent shellexec
 
 [UninstallRun]
-; Stop running processes and cleanly remove NRPT DNS shield + scheduled autostart task before uninstalling
-Filename: "taskkill.exe"; Parameters: "/IM KotAWG.exe"; Flags: runhidden waituntilterminated; RunOnceId: "GracefulKotAWG"
+; Stop running KotAWG cleanly, kill only KotAWG's mihomo instance, and restore all routes/metrics/NRPT before uninstalling
 Filename: "taskkill.exe"; Parameters: "/IM KotAWG.exe /F"; Flags: runhidden waituntilterminated; RunOnceId: "KillKotAWG"
-Filename: "taskkill.exe"; Parameters: "/IM mihomo.exe /F"; Flags: runhidden waituntilterminated; RunOnceId: "KillMihomo"
+Filename: "powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ""$ErrorActionPreference='SilentlyContinue'; Get-CimInstance Win32_Process -Filter \""Name='mihomo.exe'\"" | Where-Object {{ $_.CommandLine -like '*KotAWG*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}"""; Flags: runhidden waituntilterminated; RunOnceId: "KillMihomo"
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--restore-routes"; Flags: runhidden waituntilterminated; RunOnceId: "RestoreRoutes"
 Filename: "powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ""$ErrorActionPreference='SilentlyContinue'; Get-DnsClientNrptRule | Where-Object {{ $_.Comment -eq 'KotAWG_DNS_Shield' }} | Remove-DnsClientNrptRule -Force; Clear-DnsClientCache"""; Flags: runhidden waituntilterminated; RunOnceId: "CleanNrptShield"
 Filename: "schtasks.exe"; Parameters: "/Delete /F /TN ""KotAWG AutoStart"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveAutoStart"
 
 [Code]
-procedure CleanStopAndRestoreNetwork();
+procedure CleanStopAndRestoreNetwork(const IsUninstall: Boolean);
 var
   ResultCode: Integer;
+  AppExe: String;
 begin
-  // 1. Polite WM_CLOSE first so KotAWG can run GatewayEngine.stop() cleanly
-  Exec('taskkill.exe', '/IM KotAWG.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(1200);
-  // 2. Ensure no locked binaries remain before overwriting files
+  // 1. Stop KotAWG and only KotAWG's own mihomo.exe child (never touch third-party Clash/Mihomo instances)
   Exec('taskkill.exe', '/IM KotAWG.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec('taskkill.exe', '/IM mihomo.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  // 3. Guarantee NRPT DNS shield (198.19.0.2) is removed even if process was force-killed or setup is cancelled
+  Exec('powershell.exe',
+    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' +
+    '$ErrorActionPreference=''SilentlyContinue''; ' +
+    'Get-CimInstance Win32_Process -Filter \"Name=''mihomo.exe''\" | ' +
+    'Where-Object { $_.CommandLine -like ''*KotAWG*'' } | ' +
+    'ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  // 2. Restore original AmneziaVPN metrics, /1-/32 routes, WeakHost, and NRPT via KotAWG --restore-routes
+  //    Note: {app} is not initialized yet inside InitializeSetup(), so fall back to {autopf}\{#MyAppName} during Setup.
+  if IsUninstall then
+    AppExe := ExpandConstant('{app}\{#MyAppExeName}')
+  else
+    AppExe := ExpandConstant('{autopf}\{#MyAppName}\{#MyAppExeName}');
+  if FileExists(AppExe) then
+    Exec(AppExe, '--restore-routes', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  // 3. Fallback guarantee: remove NRPT DNS shield (198.19.0.2) even if AppExe was already deleted
   Exec('powershell.exe',
     '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' +
     '$ErrorActionPreference=''SilentlyContinue''; ' +
@@ -92,12 +106,12 @@ end;
 
 function InitializeSetup(): Boolean;
 begin
-  CleanStopAndRestoreNetwork();
+  CleanStopAndRestoreNetwork(False);
   Result := True;
 end;
 
 function InitializeUninstall(): Boolean;
 begin
-  CleanStopAndRestoreNetwork();
+  CleanStopAndRestoreNetwork(True);
   Result := True;
 end;

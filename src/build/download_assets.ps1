@@ -30,7 +30,7 @@ try {
         $location = $resp.Headers["Location"]
         $resp.Close()
 
-        if (-not $location -or $location -notmatch "/tag/([^/]+)$") {
+        if (-not $location -or $location -notmatch "/tag/([^/?#]+)") {
             throw "Не удалось определить тег последнего релиза Mihomo (Location=$location)."
         }
         $tag = $Matches[1]

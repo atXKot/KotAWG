@@ -1,4 +1,4 @@
-"""KotAWG entry point — macOS Apple Silicon Single-TUN AmneziaVPN Split-Tunneling Gateway (v1.03)."""
+"""KotAWG entry point — macOS Apple Silicon Single-TUN AmneziaVPN Split-Tunneling Gateway (v1.04)."""
 
 from __future__ import annotations
 
@@ -19,6 +19,14 @@ if "--kotawg-supervisor" in sys.argv:
         from core.mac_privileged_supervisor import run_supervisor
 
         raise SystemExit(run_supervisor(sys.argv[_idx + 1]))
+    raise SystemExit(2)
+
+if "--restore-routes" in sys.argv:
+    from network.route_guard import remove_nrpt_dns_shield, restore_intercept_metrics
+
+    restore_intercept_metrics()
+    remove_nrpt_dns_shield()
+    raise SystemExit(0)
 
 from PySide6.QtCore import QEvent, QObject, QSocketNotifier, Qt
 from PySide6.QtGui import QFont
@@ -72,7 +80,7 @@ class NoWheelControlFilter(QObject):
 
 def main() -> int:
     logger = setup_logging()
-    logger.info("Starting KotAWG v1.03...")
+    logger.info("Starting KotAWG v1.04...")
 
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough

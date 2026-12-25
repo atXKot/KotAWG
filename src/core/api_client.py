@@ -31,27 +31,24 @@ class MihomoApiClient:
         self._lock = threading.RLock()
         self.port = port
         self.secret = secret
-        self._local = threading.local()
-        self._sessions: list[requests.Session] = []
+        self._session: Optional[requests.Session] = None
 
     def _get_session(self) -> requests.Session:
-        sess = getattr(self._local, "session", None)
-        if sess is None:
-            sess = requests.Session()
-            sess.trust_env = False  # Ignore HTTP_PROXY / HTTPS_PROXY env vars
-            adapter = HTTPAdapter(pool_connections=4, pool_maxsize=8)
-            sess.mount("http://", adapter)
-            sess.mount("https://", adapter)
-            self._local.session = sess
-            with self._lock:
-                self._sessions.append(sess)
-        return sess
+        with self._lock:
+            if self._session is None:
+                sess = requests.Session()
+                sess.trust_env = False  # Ignore HTTP_PROXY / HTTPS_PROXY env vars
+                adapter = HTTPAdapter(pool_connections=4, pool_maxsize=12)
+                sess.mount("http://", adapter)
+                sess.mount("https://", adapter)
+                self._session = sess
+            return self._session
 
     def close(self) -> None:
         with self._lock:
-            sessions = list(self._sessions)
-            self._sessions.clear()
-        for sess in sessions:
+            sess = self._session
+            self._session = None
+        if sess is not None:
             try:
                 sess.close()
             except Exception:
@@ -160,18 +157,22 @@ class MihomoApiClient:
     ) -> Optional[int]:
         """Measure latency strictly bound to the target stream's Mihomo outbound (never leaks across TUN)."""
         if stream == StreamType.DIRECT:
-            delay = self.test_proxy_delay(
-                DIRECT_PHYSICAL_PROXY_NAME,
-                test_url="https://ya.ru",
-                timeout_ms=2200,
-            )
-            if delay is not None:
-                return delay
-            return self.test_proxy_delay(
-                DIRECT_PHYSICAL_PROXY_NAME,
-                test_url="http://cp.cloudflare.com/generate_204",
-                timeout_ms=2200,
-            )
+            for proxy_name in (DIRECT_PHYSICAL_PROXY_NAME, "DIRECT"):
+                delay = self.test_proxy_delay(
+                    proxy_name,
+                    test_url="https://ya.ru",
+                    timeout_ms=2200,
+                )
+                if delay is not None:
+                    return delay
+                delay = self.test_proxy_delay(
+                    proxy_name,
+                    test_url="http://cp.cloudflare.com/generate_204",
+                    timeout_ms=2200,
+                )
+                if delay is not None:
+                    return delay
+            return None
 
         if stream == StreamType.TUNNEL_1:
             if not has_tunnel_1:

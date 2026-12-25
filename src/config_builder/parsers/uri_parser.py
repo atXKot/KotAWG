@@ -110,12 +110,17 @@ def _parse_vmess(uri: str) -> TunnelProfile:
     payload = uri[len("vmess://") :].strip()
     decoded = _b64decode_padded(payload)
     data = json.loads(decoded)
+    if not isinstance(data, dict):
+        raise ValueError("Некорректная VMess-ссылка: JSON должен быть объектом")
 
     server = str(data.get("add", "")).strip()
-    port = int(data.get("port", 0))
+    try:
+        port = int(data.get("port", 0))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Некорректный порт в VMess-ссылке") from exc
     uuid_val = str(data.get("id", "")).strip()
-    if not server or not port or not uuid_val:
-        raise ValueError("Некорректная VMess-ссылка: отсутствует сервер, порт или UUID")
+    if not server or not (1 <= port <= 65535) or not uuid_val:
+        raise ValueError("Некорректная VMess-ссылка: отсутствует сервер, корректный порт или UUID")
 
     name = str(data.get("ps") or f"VMess {server}").strip()
     network = str(data.get("net") or "tcp").lower()
@@ -163,7 +168,7 @@ def _parse_vmess(uri: str) -> TunnelProfile:
 
 def _parse_trojan(uri: str) -> TunnelProfile:
     parsed = urlparse(uri)
-    if not parsed.hostname or not parsed.port or not parsed.username:
+    if not parsed.hostname or not parsed.port or not parsed.username or not (1 <= int(parsed.port) <= 65535):
         raise ValueError(f"Некорректная Trojan-ссылка: {uri[:60]}")
 
     params = parse_qs(parsed.query)
@@ -172,13 +177,18 @@ def _parse_trojan(uri: str) -> TunnelProfile:
     sni = _first_param(params, "sni") or _first_param(params, "peer") or parsed.hostname
     fp = _first_param(params, "fp")
     alpn_raw = _first_param(params, "alpn")
+    raw_password = (
+        f"{parsed.username}:{parsed.password}"
+        if parsed.password is not None
+        else parsed.username
+    )
 
     proxy: dict[str, Any] = {
         "name": name,
         "type": "trojan",
         "server": parsed.hostname,
         "port": int(parsed.port),
-        "password": unquote(parsed.username),
+        "password": unquote(raw_password),
         "udp": True,
         "sni": sni,
     }
@@ -241,7 +251,8 @@ def _parse_ss(uri: str) -> TunnelProfile:
         raise ValueError("Некорректный формат cipher:password в ss://")
     cipher, password = userinfo.split(":", 1)
 
-    # Parse IPv6 [host]:port or host:port
+    # Parse IPv6 [host]:port or host:port (strip optional SIP002 trailing '/' before ? or #)
+    hostport = hostport.rstrip("/")
     if hostport.startswith("[") and "]:" in hostport:
         host, port_str = hostport[1:].split("]:", 1)
     elif ":" in hostport:
@@ -250,6 +261,8 @@ def _parse_ss(uri: str) -> TunnelProfile:
         raise ValueError("В ss:// не указан порт")
 
     port = int(port_str)
+    if not (1 <= port <= 65535):
+        raise ValueError(f"Некорректный порт в ss://: {port}")
     name = name or f"SS {host}"
     proxy: dict[str, Any] = {
         "name": name,

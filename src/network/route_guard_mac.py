@@ -28,6 +28,13 @@ _SAFE_IFACE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")
 
 
 def _backup_file() -> Path:
+    if sys.platform == "darwin" and hasattr(os, "geteuid") and os.geteuid() == 0:
+        sys_dir = Path("/Library/Application Support/KotAWG")
+        try:
+            sys_dir.mkdir(parents=True, exist_ok=True)
+            return sys_dir / "intercept_metric_backup.json"
+        except OSError:
+            pass
     return get_app_data_dir() / "intercept_metric_backup.json"
 
 
@@ -312,19 +319,24 @@ def pre_apply_vpn_routes(
     added_vpn_dns = _sanitize_ipv4_cidrs(
         existing_backup.get("vpn_dns_prefixes") if isinstance(existing_backup.get("vpn_dns_prefixes"), list) else []
     )
+    pre_existing_vpn = set(existing_backup.get("pre_existing_vpn_routes") or [])
     if clean_vpn:
+        if not pre_existing_vpn:
+            pre_existing_vpn = set(_list_bsd_routes_for_iface(clean_vpn))
         for dpfx in vpn_dns_prefixes:
             ok, _ = _run_root_cmd(["/sbin/route", "-n", "add", "-net", dpfx, "-interface", clean_vpn])
-            if not ok:
-                _run_root_cmd(["/sbin/route", "-n", "change", "-net", dpfx, "-interface", clean_vpn])
-            if dpfx not in added_vpn_dns:
+            if ok and dpfx not in added_vpn_dns:
                 added_vpn_dns.append(dpfx)
+            elif not ok:
+                # Route already existed on AmneziaVPN — preserve it so restore_intercept_metrics never deletes it
+                pre_existing_vpn.add(dpfx)
 
     existing_backup["external_vpn_name"] = clean_vpn
     existing_backup["physical_adapter_name"] = clean_phys
     existing_backup["physical_gateway"] = clean_gw
     existing_backup["added_phys_endpoints"] = added_eps
     existing_backup["vpn_dns_prefixes"] = added_vpn_dns
+    existing_backup["pre_existing_vpn_routes"] = sorted(pre_existing_vpn)
     existing_backup["added_ifscope_phys"] = added_ifscope_phys
     existing_backup["added_ifscope_vpn"] = added_ifscope_vpn
 
@@ -396,17 +408,21 @@ def apply_intercept_metrics(
             if ok_ep and ep not in added_eps:
                 added_eps.append(ep)
 
-    # Ensure internal VPN DNS routes point to external VPN utun
+    # Ensure internal VPN DNS routes point to external VPN utun (without claiming pre-existing AmneziaVPN routes)
     added_vpn_dns = _sanitize_ipv4_cidrs(
         existing_backup.get("vpn_dns_prefixes") if isinstance(existing_backup.get("vpn_dns_prefixes"), list) else []
     )
+    pre_existing_vpn = set(existing_backup.get("pre_existing_vpn_routes") or [])
     if clean_vpn:
         for dpfx in vpn_dns_prefixes:
-            ok_d, _ = _run_root_cmd(["/sbin/route", "-n", "change", "-net", dpfx, "-interface", clean_vpn])
-            if not ok_d:
-                _run_root_cmd(["/sbin/route", "-n", "add", "-net", dpfx, "-interface", clean_vpn])
-            if dpfx not in added_vpn_dns:
+            if dpfx in pre_existing_vpn:
+                continue
+            ok_d, _ = _run_root_cmd(["/sbin/route", "-n", "add", "-net", dpfx, "-interface", clean_vpn])
+            if ok_d and dpfx not in added_vpn_dns:
                 added_vpn_dns.append(dpfx)
+            elif not ok_d and dpfx not in added_vpn_dns:
+                pre_existing_vpn.add(dpfx)
+    existing_backup["pre_existing_vpn_routes"] = sorted(pre_existing_vpn)
 
     # Apply macOS DNS Shield on the active physical network service
     dns_shield_applied = False
@@ -575,13 +591,16 @@ def restore_intercept_metrics(
         ip_str = ep.split("/", 1)[0]
         _run_root_cmd(["/sbin/route", "-n", "delete", "-host", ip_str])
 
-    # 4. Remove KotAWG-added VPN internal DNS routes
+    # 4. Remove ONLY KotAWG-added VPN internal DNS routes (never delete pre-existing AmneziaVPN routes!)
     vpn_dns_pfxs = _sanitize_ipv4_cidrs(
         data.get("vpn_dns_prefixes") if isinstance(data.get("vpn_dns_prefixes"), list) else []
     )
+    pre_existing_vpn = set(data.get("pre_existing_vpn_routes") or [])
     clean_vpn = _sanitize_iface(str(data.get("external_vpn_name") or fallback_vpn_name or ""))
     if clean_vpn:
         for dpfx in vpn_dns_pfxs:
+            if dpfx in pre_existing_vpn:
+                continue
             _run_root_cmd(["/sbin/route", "-n", "delete", "-net", dpfx, "-interface", clean_vpn])
 
     flush_macos_dns_cache()

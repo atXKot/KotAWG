@@ -4,8 +4,8 @@
 # http://msdn.microsoft.com/en-us/library/ms646997.aspx
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 0, 3, 0),
-    prodvers=(1, 0, 3, 0),
+    filevers=(1, 0, 4, 0),
+    prodvers=(1, 0, 4, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -21,12 +21,12 @@ VSVersionInfo(
           [
             StringStruct(u'CompanyName', u'atXKot'),
             StringStruct(u'FileDescription', u'KotAWG — Split-Tunneling Gateway for AmneziaVPN'),
-            StringStruct(u'FileVersion', u'1.03'),
+            StringStruct(u'FileVersion', u'1.04'),
             StringStruct(u'InternalName', u'KotAWG'),
             StringStruct(u'LegalCopyright', u'Copyright (c) 2026 atXKot'),
             StringStruct(u'OriginalFilename', u'KotAWG.exe'),
             StringStruct(u'ProductName', u'KotAWG'),
-            StringStruct(u'ProductVersion', u'1.03'),
+            StringStruct(u'ProductVersion', u'1.04'),
           ]
         )
       ]

@@ -860,6 +860,166 @@ class TestKotAWGThreeModes(unittest.TestCase):
             self.assertEqual([r.rule_type for r in expanded], [RuleType.PROCESS_NAME, RuleType.DOMAIN_SUFFIX])
             self.assertEqual([r.value for r in expanded], ["Safari", "chatgpt.com"])
 
+    def test_all_python_files_have_no_undefined_names_or_missing_imports(self) -> None:
+        """Static AST guard across every .py file in src/ (catches missing imports on macOS & Windows alike)."""
+        import ast
+        import builtins
+        from pathlib import Path
+
+        src_root = Path(__file__).resolve().parent.parent
+        builtin_names = set(dir(builtins)) | {"__file__", "__name__", "__doc__", "__package__", "__spec__"}
+        failures: list[str] = []
+
+        for py_file in sorted(src_root.rglob("*.py")):
+            if any(part in ("__pycache__", "build", "dist") for part in py_file.parts):
+                continue
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            defined = set(builtin_names)
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    defined.add(node.name)
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        for a in node.args.posonlyargs + node.args.args + node.args.kwonlyargs:
+                            defined.add(a.arg)
+                        if node.args.vararg:
+                            defined.add(node.args.vararg.arg)
+                        if node.args.kwarg:
+                            defined.add(node.args.kwarg.arg)
+                elif isinstance(node, ast.Import):
+                    for alias in node.names:
+                        defined.add(alias.asname or alias.name.split(".")[0])
+                elif isinstance(node, ast.ImportFrom):
+                    for alias in node.names:
+                        defined.add(alias.asname or alias.name)
+                elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                    defined.add(node.id)
+                elif isinstance(node, ast.ExceptHandler) and node.name:
+                    defined.add(node.name)
+                elif isinstance(node, ast.comprehension):
+                    for n in ast.walk(node.target):
+                        if isinstance(n, ast.Name):
+                            defined.add(n.id)
+                elif isinstance(node, ast.Lambda):
+                    for a in node.args.posonlyargs + node.args.args + node.args.kwonlyargs:
+                        defined.add(a.arg)
+                    if node.args.vararg:
+                        defined.add(node.args.vararg.arg)
+                    if node.args.kwarg:
+                        defined.add(node.args.kwarg.arg)
+
+            ann_nodes: set[int] = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.AnnAssign):
+                    for n in ast.walk(node.annotation):
+                        ann_nodes.add(id(n))
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if node.returns:
+                        for n in ast.walk(node.returns):
+                            ann_nodes.add(id(n))
+                    all_args = (
+                        node.args.posonlyargs
+                        + node.args.args
+                        + node.args.kwonlyargs
+                        + ([node.args.vararg] if node.args.vararg else [])
+                        + ([node.args.kwarg] if node.args.kwarg else [])
+                    )
+                    for a in all_args:
+                        if a.annotation:
+                            for n in ast.walk(a.annotation):
+                                ann_nodes.add(id(n))
+
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and id(node) not in ann_nodes:
+                    if node.id not in defined:
+                        rel = py_file.relative_to(src_root)
+                        failures.append(f"{rel}:{node.lineno}: undefined name '{node.id}'")
+
+        self.assertEqual(failures, [], "Undefined names / missing imports found:\n" + "\n".join(failures))
+
+    def test_audit_p0_p3_regression_fixes(self) -> None:
+        """Regression tests for P0-P3 audit fixes: RoutingList macOS apps, SSRF URL guard, macOS 100.64/10, URI parsers, stats reset rollup."""
+        import base64
+        import ipaddress
+        import json
+        import tempfile
+        import time
+        from pathlib import Path
+        from unittest import mock
+        from config_builder.models import RoutingList
+        from config_builder.parsers.uri_parser import parse_single_uri
+        from core.traffic_stats import TrafficStatsStore
+        from core.updater_win import _validate_safe_https_url
+        from network.interface_detector_mac import compute_non_colliding_tun_routes
+
+        # 1. AUD-05: macOS .app with spaces survives RoutingList round-trip & to_routing_rules()
+        with mock.patch.object(sys, "platform", "darwin"):
+            rl = RoutingList.from_dict({"name": "Browsers", "entries": ["Google Chrome.app", "Brave Browser.app"], "target": "TUNNEL-1"})
+            rules = rl.to_routing_rules()
+            self.assertEqual([r.rule_type for r in rules], [RuleType.PROCESS_NAME, RuleType.PROCESS_NAME])
+            self.assertEqual([r.value for r in rules], ["Google Chrome", "Brave Browser"])
+            rl_reloaded = RoutingList.from_dict(rl.to_dict())
+            self.assertEqual([r.value for r in rl_reloaded.to_routing_rules()], ["Google Chrome", "Brave Browser"])
+
+        # 2. AUD-06: SSRF / HTTP downgrade URL guard
+        for bad_url in ("http://example.com/a", "https://127.0.0.1/a", "https://localhost/a", "https://192.168.1.1/a", "https://"):
+            with self.assertRaises(ValueError):
+                _validate_safe_https_url(bad_url)
+        self.assertEqual(_validate_safe_https_url("https://github.com/MetaCubeX/mihomo"), "https://github.com/MetaCubeX/mihomo")
+
+        # 3. AUD-08: macOS compute_non_colliding_tun_routes never overlaps 100.64.0.0/10 or 10.0.0.0/8
+        fake_netstat = "Destination Gateway Flags Netif\n100.64/10 link#20 UCS utun4\n0/1 link#20 UCS utun4\n128.0/1 link#20 UCS utun4\n"
+        tun_cidrs = compute_non_colliding_tun_routes("utun19", netstat_out=fake_netstat)
+        cgnat = ipaddress.ip_network("100.64.0.0/10")
+        rfc10 = ipaddress.ip_network("10.0.0.0/8")
+        for c in tun_cidrs:
+            net = ipaddress.ip_network(c)
+            self.assertFalse(net.overlaps(cgnat), f"utun19 route {c} overlaps AmneziaVPN 100.64.0.0/10!")
+            self.assertFalse(net.overlaps(rfc10), f"utun19 route {c} overlaps 10.0.0.0/8!")
+
+        # 4. AUD-09: sanitize_domain & URI parsers (SIP002 ss://, trojan:// with colons, non-dict vmess://)
+        self.assertEqual(sanitize_domain("example.com?a=1"), "example.com")
+        self.assertEqual(sanitize_domain("example.com#top"), "example.com")
+        self.assertEqual(sanitize_domain("//example.com/path"), "example.com")
+        ss_prof = parse_single_uri("ss://YWVzLTI1Ni1nY206cGFzcw@example.com:8388/#MyServer")
+        self.assertEqual(ss_prof.port, 8388)
+        tr_prof = parse_single_uri("trojan://a:b:c@example.com:443#T")
+        self.assertEqual(tr_prof.raw_proxy["password"], "a:b:c")
+        bad_vmess = "vmess://" + base64.b64encode(json.dumps([1, 2, 3]).encode()).decode()
+        with self.assertRaises(ValueError):
+            parse_single_uri(bad_vmess)
+
+        # 5. AUD-10: TrafficStatsStore.reset("1d") must NOT resurrect traffic after hourly rollup
+        with tempfile.TemporaryDirectory() as td:
+            st = TrafficStatsStore(Path(td) / "stats.json")
+            now_sec = time.time()
+            cur_min = int(now_sec // 60)
+            cur_hour_start_min = (cur_min // 60) * 60
+            # Simulate traffic earlier in the same hour and in cur_min
+            st._buckets[cur_hour_start_min] = [500_000, 0, 0, 0]
+            st._buckets[cur_min] = [100_000, 0, 0, 0]
+            st.reset("1d")
+            self.assertEqual(st.get_totals("1d"), (0, 0, 0, 0))
+            # Force rollup 3 hours later
+            st._rollup_and_prune(now_sec + 3 * 3600)
+            st._invalidate_cache()
+            self.assertEqual(st.get_totals("1d"), (0, 0, 0, 0))
+
+        # 6. AUD-13: Mode 3 with domain VPN exception keeps find-process-mode: strict
+        cfg_m3 = AppConfig(
+            routing_mode=RoutingMode.ALL_DIRECT,
+            intercept_external_vpn=True,
+            rules=[RoutingRule(rule_type=RuleType.DOMAIN_SUFFIX, value="openai.com", target=StreamType.TUNNEL_1)],
+        )
+        gen = generate_mihomo_config(
+            app_config=cfg_m3,
+            physical_interface="Ethernet 3",
+            api_secret="sec",
+            external_vpn_interface="AmneziaVPN",
+            external_vpn_dns=["100.64.0.1"],
+        )
+        parsed = yaml.safe_load(gen.yaml_text)
+        self.assertEqual(parsed["find-process-mode"], "strict")
+
 
 if __name__ == "__main__":
     unittest.main()

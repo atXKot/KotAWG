@@ -696,6 +696,8 @@ def compute_non_colliding_tun_routes(
 
     skip_nets = (
         ipaddress.ip_network("0.0.0.0/8"),
+        ipaddress.ip_network("10.0.0.0/8"),
+        ipaddress.ip_network("100.64.0.0/10"),
         ipaddress.ip_network("127.0.0.0/8"),
         ipaddress.ip_network("224.0.0.0/4"),
         ipaddress.ip_network("240.0.0.0/4"),

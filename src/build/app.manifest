@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
-  <assemblyIdentity version="1.0.0.0" processorArchitecture="amd64" name="NetGate.Gateway" type="win32"/>
-  <description>NetGate Windows 11 Single-TUN Multi-VPN Split Gateway</description>
+  <assemblyIdentity version="1.0.3.0" processorArchitecture="amd64" name="KotAWG.Gateway" type="win32"/>
+  <description>KotAWG Windows 11 Split-Tunneling Gateway for AmneziaVPN</description>
 
   <!-- Require UAC Administrator elevation for Wintun adapter & Windows routing table -->
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">

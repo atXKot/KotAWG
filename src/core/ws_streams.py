@@ -132,8 +132,8 @@ class ConnectionsTelemetryWorker(QThread):
             threading.Thread(target=_abort_ws, daemon=True).start()
 
     def run(self) -> None:
-        token_q = f"?token={quote(self._secret)}" if self._secret else ""
-        url = f"ws://127.0.0.1:{self._port}/connections{token_q}"
+        url = f"ws://127.0.0.1:{self._port}/connections"
+        ws_headers = [f"Authorization: Bearer {self._secret}"] if self._secret else None
 
         prev_conn_bytes: dict[str, tuple[int, int]] = {}
         last_ts = time.monotonic()
@@ -146,7 +146,7 @@ class ConnectionsTelemetryWorker(QThread):
                         return
                     self._ws = ws
                 ws.settimeout(3.0)
-                ws.connect(url, http_proxy_host=None, http_proxy_port=None)
+                ws.connect(url, header=ws_headers, http_proxy_host=None, http_proxy_port=None)
                 ws.settimeout(5.0)
                 prev_conn_bytes.clear()
                 last_ts = time.monotonic()
@@ -220,12 +220,14 @@ class ConnectionsTelemetryWorker(QThread):
                     logger.debug("Connections WS reconnecting: %s", exc)
                     self._stop_evt.wait(1.2)
             finally:
-                if self._ws is not None:
+                with self._ws_lock:
+                    old_ws = self._ws
+                    self._ws = None
+                if old_ws is not None:
                     try:
-                        self._ws.close()
+                        old_ws.close()
                     except Exception:
                         pass
-                    self._ws = None
 
 
 class CoreLogWorker(QThread):
@@ -262,8 +264,8 @@ class CoreLogWorker(QThread):
             threading.Thread(target=_abort_ws, daemon=True).start()
 
     def run(self) -> None:
-        token_part = f"&token={quote(self._secret)}" if self._secret else ""
-        url = f"ws://127.0.0.1:{self._port}/logs?level=info{token_part}"
+        url = f"ws://127.0.0.1:{self._port}/logs?level=info"
+        ws_headers = [f"Authorization: Bearer {self._secret}"] if self._secret else None
 
         while self._running:
             try:
@@ -273,7 +275,7 @@ class CoreLogWorker(QThread):
                         return
                     self._ws = ws
                 ws.settimeout(3.0)
-                ws.connect(url, http_proxy_host=None, http_proxy_port=None)
+                ws.connect(url, header=ws_headers, http_proxy_host=None, http_proxy_port=None)
                 ws.settimeout(5.0)
 
                 while self._running:
@@ -293,12 +295,14 @@ class CoreLogWorker(QThread):
                     logger.debug("Logs WS reconnecting: %s", exc)
                     self._stop_evt.wait(1.5)
             finally:
-                if self._ws is not None:
+                with self._ws_lock:
+                    old_ws = self._ws
+                    self._ws = None
+                if old_ws is not None:
                     try:
-                        self._ws.close()
+                        old_ws.close()
                     except Exception:
                         pass
-                    self._ws = None
 
 
 class LatencyProbeWorker(QThread):
@@ -564,6 +568,7 @@ class ExternalVpnWatcher(QThread):
 
         first_run = True
         pending_handshake = False
+        os_event_fired = False
         last_fast_sig: Optional[tuple[tuple[str, bool, tuple[str, ...]], ...]] = None
         prev_wall = time.time()
         prev_mono = time.monotonic()
@@ -586,9 +591,11 @@ class ExternalVpnWatcher(QThread):
                         first_run
                         or forced
                         or woke_from_sleep
+                        or os_event_fired
                         or pending_handshake
                         or (cur_fast_sig != last_fast_sig)
                     )
+                    os_event_fired = False
 
                     if need_refresh:
                         was_first_run = first_run
@@ -653,10 +660,12 @@ class ExternalVpnWatcher(QThread):
                 else:
                     wait_sec = self._interval_sec
 
-                self._wake_evt.wait(wait_sec)
+                woke_by_signal = self._wake_evt.wait(wait_sec)
                 self._wake_evt.clear()
                 if not self._running:
                     return
+                if event_driven and woke_by_signal:
+                    os_event_fired = True
                 # Debounce rapid kernel interface event bursts (e.g. Wintun IP + route + DNS assignment)
                 if event_driven and not self._force_rescan.is_set():
                     if self._stop_evt.wait(0.35):

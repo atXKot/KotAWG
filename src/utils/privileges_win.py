@@ -8,6 +8,7 @@ import sys
 from typing import Optional
 
 ERROR_ALREADY_EXISTS = 183
+ERROR_ACCESS_DENIED = 5
 
 
 def is_admin() -> bool:
@@ -70,7 +71,7 @@ class SingleInstanceGuard:
 
         handle = kernel32.CreateMutexW(None, False, self._mutex_name)
         last_error = ctypes.get_last_error()
-        if last_error == ERROR_ALREADY_EXISTS:
+        if last_error in (ERROR_ALREADY_EXISTS, ERROR_ACCESS_DENIED):
             if handle:
                 kernel32.CloseHandle(ctypes.c_void_p(handle))
             self.already_running = True

@@ -61,6 +61,9 @@ def get_privileged_bin_dir() -> Path:
     fallback = get_executable_dir() / "assets" / "bin"
     if _is_writable_dir(fallback):
         return fallback
+    if getattr(sys, "frozen", False):
+        # Never fall back to user-writable %LOCALAPPDATA% in elevated frozen builds (prevents LPE)
+        return fallback
     return get_app_data_dir() / "bin"
 
 

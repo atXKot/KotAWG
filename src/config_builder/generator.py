@@ -592,9 +592,12 @@ def generate_mihomo_config(
     has_custom_process_rules = any(
         r.enabled and r.rule_type == RuleType.PROCESS_NAME for r in effective_rules
     )
+    has_any_vpn_rules = any(
+        r.enabled and r.target in (StreamType.TUNNEL_1, StreamType.TUNNEL_2) for r in effective_rules
+    )
     find_process_mode = (
         "off"
-        if (mode == RoutingMode.ALL_DIRECT and not has_custom_process_rules)
+        if (mode == RoutingMode.ALL_DIRECT and not has_custom_process_rules and not (app_config.intercept_external_vpn and has_any_vpn_rules))
         else "strict"
     )
     cfg: dict[str, Any] = {

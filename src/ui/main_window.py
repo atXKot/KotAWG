@@ -130,6 +130,57 @@ class GatewayActionWorker(QThread):
         self.finished_result.emit(self._action, ok, msg)
 
 
+class _MacWakeRecoveryWorker(QThread):
+    """macOS wake recovery: cleanly tears down stale utun19/DNS, waits for Wi-Fi+AmneziaVPN, then triggers fresh start."""
+
+    ready_to_restart = Signal(bool)
+
+    def __init__(self, engine: GatewayEngine, selected_iface: str, parent=None) -> None:
+        super().__init__(parent)
+        self._engine = engine
+        self._selected_iface = selected_iface
+        self._cancel = False
+
+    def cancel(self) -> None:
+        self._cancel = True
+
+    def run(self) -> None:
+        try:
+            from config_builder.generator import TUN_DEVICE_NAME
+            from network.interface_detector import detect_active_physical_adapter, list_network_adapters
+
+            # 1. Immediately tear down stale utun19 & 198.19.0.2 DNS so Wi-Fi & AmneziaVPN recover cleanly
+            self._engine.stop()
+            if self._cancel:
+                self.ready_to_restart.emit(False)
+                return
+
+            # 2. Wait up to 15s for physical Wi-Fi/Ethernet IPv4 + gateway to come back online
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline and not self._cancel:
+                list_network_adapters(TUN_DEVICE_NAME, force_refresh=True)
+                phys = detect_active_physical_adapter(self._selected_iface)
+                if phys is not None and phys.ipv4 and phys.gateway:
+                    break
+                time.sleep(0.5)
+
+            if self._cancel:
+                self.ready_to_restart.emit(False)
+                return
+
+            # 3. Give AmneziaVPN ~2s over clean network to complete its WireGuard/AWG re-handshake
+            for _ in range(4):
+                if self._cancel:
+                    self.ready_to_restart.emit(False)
+                    return
+                time.sleep(0.5)
+
+            self.ready_to_restart.emit(not self._cancel)
+        except Exception as exc:
+            logger.warning("macOS wake recovery worker failed: %s", exc)
+            self.ready_to_restart.emit(False)
+
+
 class RouteResetWorker(QThread):
     """Closes active Mihomo connections, flushes Fake-IP & OS DNS caches off the GUI thread."""
 
@@ -415,6 +466,13 @@ class MainWindow(QMainWindow):
             self._tray.show()
 
     def _start_external_vpn_watcher(self) -> None:
+        self._wake_worker: Optional[_MacWakeRecoveryWorker] = None
+        self._sleep_watch_wall: float = time.time()
+        self._sleep_watch_mono: float = time.monotonic()
+        self._mac_sleep_watch_timer = QTimer(self)
+        self._mac_sleep_watch_timer.setInterval(5000)
+        self._mac_sleep_watch_timer.timeout.connect(self._on_mac_sleep_watch_tick)
+
         self._net_recovery_timer = QTimer(self)
         self._net_recovery_timer.setSingleShot(True)
         self._net_recovery_timer.timeout.connect(self._execute_network_recovery)
@@ -427,16 +485,49 @@ class MainWindow(QMainWindow):
         self._vpn_watcher.network_recovered.connect(self._on_network_recovered)
         self._vpn_watcher.start()
 
+    def _on_mac_sleep_watch_tick(self) -> None:
+        now_wall = time.time()
+        now_mono = time.monotonic()
+        wall_dt = now_wall - self._sleep_watch_wall
+        mono_dt = now_mono - self._sleep_watch_mono
+        self._sleep_watch_wall = now_wall
+        self._sleep_watch_mono = now_mono
+        if self._engine.state != GatewayState.RUNNING:
+            self._mac_sleep_watch_timer.stop()
+            return
+        if (wall_dt - mono_dt >= 4.0) or (wall_dt >= 15.0):
+            self._on_network_recovered("sleep_wake")
+
     def _on_network_recovered(self, reason: str) -> None:
         self._refresh_environment_async(force_refresh=True)
         if self._engine.state != GatewayState.RUNNING:
             return
         if reason == "sleep_wake":
+            if sys.platform == "darwin" and getattr(self._engine, "_using_daemon", False):
+                if self._wake_worker is not None and self._wake_worker.isRunning():
+                    return
+                self._mac_sleep_watch_timer.stop()
+                self._net_recovery_timer.stop()
+                self._stop_telemetry_workers(blocking=False)
+                self._diagnostics_page.append_log(
+                    "INFO",
+                    "Обнаружен выход из сна macOS — сбрасываю старый utun/DNS и перезапускаю шлюз после восстановления Wi-Fi и AmneziaVPN...",
+                )
+                self._set_ui_state(
+                    GatewayState.STARTING,
+                    "Выход из сна: восстановление сети и перезапуск шлюза...",
+                )
+                worker = _MacWakeRecoveryWorker(self._engine, self._config.selected_interface, self)
+                worker.ready_to_restart.connect(self._on_mac_wake_ready)
+                worker.finished.connect(worker.deleteLater)
+                worker.finished.connect(lambda w=worker: self._clear_worker("_wake_worker", w))
+                self._wake_worker = worker
+                worker.start()
+                return
             self._diagnostics_page.append_log(
                 "INFO",
                 "Обнаружен выход из спящего режима — восстанавливаю маршруты и DNS шлюза...",
             )
-            # Wait briefly for Wi-Fi / DHCP gateway to finish re-associating after wake
             self._net_recovery_timer.start(1600)
         else:
             self._diagnostics_page.append_log(
@@ -444,6 +535,11 @@ class MainWindow(QMainWindow):
                 "Обнаружена смена физического сетевого адаптера/шлюза — обновляю маршруты...",
             )
             self._net_recovery_timer.start(500)
+
+    def _on_mac_wake_ready(self, should_restart: bool) -> None:
+        if should_restart:
+            self._refresh_environment_async(force_refresh=True)
+            self._start_gateway()
 
     def _execute_network_recovery(self) -> None:
         if self._engine.state == GatewayState.RUNNING:
@@ -786,6 +882,15 @@ class MainWindow(QMainWindow):
             )
             self._dashboard_page.set_core_status(status_txt, busy=False)
             self._diagnostics_page.append_log("INFO", status_txt)
+            if is_auto and not self.isVisible():
+                if hasattr(self, "_tray") and self._tray is not None:
+                    self._tray.showMessage(
+                        "KotAWG",
+                        status_txt,
+                        QSystemTrayIcon.MessageIcon.Information,
+                        4000,
+                    )
+                return
             title = "Mihomo Core Update" if en else "Обновление ядра Mihomo"
             text = (
                 f"A new Mihomo core version is available: {local_ver} → {latest_ver}.\n\nUpdate now?"
@@ -861,7 +966,7 @@ class MainWindow(QMainWindow):
         en = get_language() == "en"
         if ok:
             self._cached_env["core_version"] = ver
-            self._cached_env["core_path"] = path_or_err
+            self._cached_env["core_binary_path"] = path_or_err
             self._dashboard_page.set_core_info(ver, path_or_err)
             status_msg = "Up to date" if en else "Версия актуальна"
             self._dashboard_page.set_core_status(status_msg, busy=False)
@@ -955,6 +1060,10 @@ class MainWindow(QMainWindow):
         worker.start()
 
     def _stop_gateway(self) -> None:
+        if self._wake_worker is not None and self._wake_worker.isRunning():
+            self._wake_worker.cancel()
+        if hasattr(self, "_mac_sleep_watch_timer"):
+            self._mac_sleep_watch_timer.stop()
         if self._stop_worker is not None and self._stop_worker.isRunning():
             return
         self._reload_pending = False
@@ -1035,12 +1144,17 @@ class MainWindow(QMainWindow):
                 ext_dns = self._engine.active_external_vpn.dns_servers if self._engine.active_external_vpn else []
                 self._set_ui_state(GatewayState.RUNNING, self._format_running_detail())
                 self._start_telemetry_workers()
+                if sys.platform == "darwin" and hasattr(self, "_mac_sleep_watch_timer"):
+                    self._sleep_watch_wall = time.time()
+                    self._sleep_watch_mono = time.monotonic()
+                    self._mac_sleep_watch_timer.start()
                 self._routing_page.set_runtime_context(
                     phys,
                     True,
                     ext,
                     external_vpn_dns=ext_dns,
                     external_vpn_host_cidrs=getattr(self._engine, "_last_vpn_endpoint_cidrs", []),
+                    has_geodata=bool(self._cached_env.get("has_geodata", True)),
                 )
             else:
                 self._set_ui_state(GatewayState.ERROR, message)
@@ -1052,12 +1166,26 @@ class MainWindow(QMainWindow):
         elif action == "stop":
             self._stop_telemetry_workers(blocking=False)
             en = get_language() == "en"
-            self._set_ui_state(
-                GatewayState.STOPPED,
-                "Gateway stopped. KotAWG removed, Windows and AmneziaVPN routes restored."
-                if en
-                else "Шлюз остановлен. KotAWG удалён, исходные маршруты Windows и AmneziaVPN восстановлены.",
-            )
+            os_lbl = "macOS" if sys.platform == "darwin" else "Windows"
+            if ok:
+                stop_detail = (
+                    f"Gateway stopped. KotAWG removed, {os_lbl} and AmneziaVPN routes restored."
+                    if en
+                    else f"Шлюз остановлен. KotAWG удалён, исходные маршруты {os_lbl} и AmneziaVPN восстановлены."
+                )
+            else:
+                stop_detail = message or (
+                    f"Gateway stopped with warnings — check {os_lbl} DNS settings."
+                    if en
+                    else f"Шлюз остановлен с предупреждением — проверьте настройки DNS {os_lbl}."
+                )
+            self._set_ui_state(GatewayState.STOPPED, stop_detail)
+            if not ok:
+                QMessageBox.warning(
+                    self,
+                    "Gateway Stop Warning" if en else "Предупреждение при остановке",
+                    stop_detail,
+                )
             if self._pending_core_swap is not None:
                 tag, staged_exe, restart_after = self._pending_core_swap
                 self._pending_core_swap = None
@@ -1070,8 +1198,16 @@ class MainWindow(QMainWindow):
             if ok:
                 phys = self._engine.active_adapter.name if self._engine.active_adapter else ""
                 ext = self._engine.active_external_vpn.name if self._engine.active_external_vpn else ""
+                ext_dns = self._engine.active_external_vpn.dns_servers if self._engine.active_external_vpn else []
                 self._set_ui_state(GatewayState.RUNNING, self._format_running_detail())
-                self._routing_page.set_runtime_context(phys, True, ext)
+                self._routing_page.set_runtime_context(
+                    phys,
+                    True,
+                    ext,
+                    external_vpn_dns=ext_dns,
+                    external_vpn_host_cidrs=getattr(self._engine, "_last_vpn_endpoint_cidrs", []),
+                    has_geodata=bool(self._cached_env.get("has_geodata", True)),
+                )
                 self._refresh_routing_yaml_tab()
                 if self._latency_worker:
                     self._latency_worker.update_tunnel_presence(has_t1=self._has_tunnel_1_ready(), has_t2=False)
@@ -1098,16 +1234,19 @@ class MainWindow(QMainWindow):
 
     def _stop_log_worker(self, blocking: bool = False) -> None:
         if self._log_worker is not None:
+            w = self._log_worker
+            self._log_worker = None
             try:
-                self._log_worker.log_received.disconnect()
+                w.log_received.disconnect()
             except Exception:
                 pass
-            self._log_worker.stop()
+            w.stop()
             if blocking:
-                self._log_worker.wait(800)
+                w.wait(800)
             else:
-                self._log_worker.finished.connect(self._log_worker.deleteLater)
-            self._log_worker = None
+                self._retiring_workers.add(w)
+                w.finished.connect(w.deleteLater)
+                w.finished.connect(lambda lw=w: self._retiring_workers.discard(lw))
 
     def _on_log_recording_toggled(self, recording: bool) -> None:
         if recording:
@@ -1393,15 +1532,25 @@ class MainWindow(QMainWindow):
             self._vpn_watcher.wait(1500)
             self._vpn_watcher = None
         self._stop_telemetry_workers(blocking=True)
+        if self._wake_worker is not None and self._wake_worker.isRunning():
+            self._wake_worker.cancel()
+        if hasattr(self, "_mac_sleep_watch_timer"):
+            self._mac_sleep_watch_timer.stop()
+        for w in (self._geo_worker, self._core_dl_worker):
+            if w is not None and w.isRunning() and hasattr(w, "stop"):
+                w.stop()
+        route_w = getattr(self._routing_page, "_route_worker", None)
         all_workers = [
             self._env_worker,
             self._action_worker,
             self._stop_worker,
+            self._wake_worker,
             self._core_check_worker,
             self._geo_worker,
             self._core_dl_worker,
             self._core_install_worker,
             self._route_reset_worker,
+            route_w,
             *list(self._retiring_workers),
         ]
         for w in all_workers:

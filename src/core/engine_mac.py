@@ -886,15 +886,23 @@ class GatewayEngine:
                     pass
                 self._send_supervisor_cmd("STOP")
                 deadline = time.monotonic() + 6.0
+                stopped_ok = False
                 while time.monotonic() < deadline:
                     st = self._read_supervisor_status()
                     if str(st.get("state") or "") == "stopped":
+                        stopped_ok = True
                         break
                     time.sleep(0.15)
                 self._using_supervisor = False
                 self._state = GatewayState.STOPPED
-                self._emit_log("INFO", "Шлюз остановлен. Сетевые маршруты и DNS macOS восстановлены.")
-                return True, "Шлюз остановлен."
+                if stopped_ok:
+                    self._emit_log("INFO", "Шлюз остановлен. Сетевые маршруты и DNS macOS восстановлены.")
+                    return True, "Шлюз остановлен."
+                self._emit_log(
+                    "WARNING",
+                    "Истекло время ожидания остановки супервизора macOS — проверьте маршруты и DNS.",
+                )
+                return False, "Не удалось подтвердить остановку супервизора macOS."
 
             remove_nrpt_dns_shield()
 
