@@ -513,6 +513,7 @@ class ExternalVpnWatcher(QThread):
     """Event-driven network interface watcher (0% idle CPU, zero periodic PowerShell/subprocess spawns)."""
 
     external_vpn_changed = Signal(object)  # Optional[NetworkAdapterInfo]
+    network_recovered = Signal(str)  # "sleep_wake" | "physical_change"
 
     def __init__(self, preferred_name: str = "AUTO", interval_ms: int = 3500, parent=None) -> None:
         super().__init__(parent)
@@ -523,6 +524,7 @@ class ExternalVpnWatcher(QThread):
         self._wake_evt = threading.Event()
         self._force_rescan = threading.Event()
         self._last_key: Optional[tuple[str, str, str, int, str, str]] = None
+        self._last_phys_key: Optional[tuple[str, str, str]] = None
 
     def set_preferred_name(self, preferred_name: str) -> None:
         self._preferred_name = preferred_name
@@ -555,7 +557,7 @@ class ExternalVpnWatcher(QThread):
         return tuple(sig)
 
     def run(self) -> None:
-        from network.interface_detector import list_network_adapters
+        from network.interface_detector import detect_active_physical_adapter, list_network_adapters
 
         listener = _OsNetworkChangeListener(self._wake_evt)
         event_driven = listener.start()
@@ -563,10 +565,18 @@ class ExternalVpnWatcher(QThread):
         first_run = True
         pending_handshake = False
         last_fast_sig: Optional[tuple[tuple[str, bool, tuple[str, ...]], ...]] = None
+        prev_wall = time.time()
+        prev_mono = time.monotonic()
 
         try:
             while self._running:
                 try:
+                    now_wall = time.time()
+                    now_mono = time.monotonic()
+                    woke_from_sleep = (not first_run) and ((now_wall - prev_wall) - (now_mono - prev_mono) >= 5.0)
+                    prev_wall = now_wall
+                    prev_mono = now_mono
+
                     cur_fast_sig = self._fast_nic_signature()
                     forced = self._force_rescan.is_set()
                     if forced:
@@ -575,13 +585,20 @@ class ExternalVpnWatcher(QThread):
                     need_refresh = (
                         first_run
                         or forced
+                        or woke_from_sleep
                         or pending_handshake
                         or (cur_fast_sig != last_fast_sig)
                     )
 
                     if need_refresh:
+                        was_first_run = first_run
                         last_fast_sig = cur_fast_sig
                         list_network_adapters(TUN_DEVICE_NAME, force_refresh=True)
+                        phys = detect_active_physical_adapter("AUTO")
+                        cur_phys_key = (phys.name, phys.ipv4, phys.gateway) if phys else None
+                        phys_changed = (not was_first_run) and (cur_phys_key != self._last_phys_key) and (cur_phys_key is not None)
+                        self._last_phys_key = cur_phys_key
+
                         adapter: Optional[NetworkAdapterInfo] = detect_active_external_vpn(
                             preferred_name=self._preferred_name,
                             own_tun_name=TUN_DEVICE_NAME,
@@ -610,11 +627,18 @@ class ExternalVpnWatcher(QThread):
                             if adapter
                             else None
                         )
+                        vpn_emitted = False
                         if first_run or forced or cur_key != self._last_key:
                             first_run = False
                             self._last_key = cur_key
+                            vpn_emitted = True
                             if self._running:
                                 self.external_vpn_changed.emit(adapter)
+                        if self._running and not was_first_run:
+                            if woke_from_sleep:
+                                self.network_recovered.emit("sleep_wake")
+                            elif phys_changed and not vpn_emitted:
+                                self.network_recovered.emit("physical_change")
                 except Exception as exc:
                     logger.debug("ExternalVpnWatcher poll error: %s", exc)
 

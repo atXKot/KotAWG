@@ -188,7 +188,6 @@ class DashboardPage(QWidget):
     mtu_changed = Signal(int)
     update_geodata_requested = Signal()
     geodata_urls_changed = Signal(str, str)
-    check_core_requested = Signal()
     update_core_requested = Signal()
     stats_period_changed = Signal(str)
     stats_reset_requested = Signal(str)
@@ -537,15 +536,10 @@ class DashboardPage(QWidget):
         self._core_status_lbl.setMinimumWidth(0)
         self._core_status_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
 
-        self._check_core_btn = QPushButton("🔍 Проверить")
-        self._check_core_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._check_core_btn.setToolTip("Проверить наличие новой версии ядра Mihomo на GitHub")
-        self._check_core_btn.clicked.connect(self.check_core_requested.emit)
-
         self._update_core_btn = QPushButton("⬇ Обновить ядро")
         self._update_core_btn.setObjectName("PrimaryButton")
         self._update_core_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._update_core_btn.setToolTip("Скачать и установить последний релиз mihomo с GitHub")
+        self._update_core_btn.setToolTip("Проверить и обновить ядро Mihomo с GitHub")
         self._update_core_btn.clicked.connect(self.update_core_requested.emit)
 
         tools_vbox.addLayout(self._core_container)
@@ -602,7 +596,6 @@ class DashboardPage(QWidget):
         self._geo_sources_btn.setText(tr("dash_geo_sources"))
         self._geo_update_btn.setText(tr("dash_geo_update"))
         self._core_lbl.setText(tr("dash_core_label"))
-        self._check_core_btn.setText(tr("dash_core_check"))
         self._update_core_btn.setText(tr("dash_core_update"))
         self._ks_label.setText(
             "⚠  No response via physical adapter while AmneziaVPN is active. "
@@ -792,7 +785,6 @@ class DashboardPage(QWidget):
             row.addWidget(self._core_lbl)
             row.addWidget(self._core_ver_lbl)
             row.addWidget(self._core_status_lbl, 1)
-            row.addWidget(self._check_core_btn)
             row.addWidget(self._update_core_btn)
             self._core_container.addLayout(row)
         else:
@@ -804,7 +796,6 @@ class DashboardPage(QWidget):
             self._core_container.addLayout(top)
 
             btns = FlowLayout(margin=0, h_spacing=8, v_spacing=6)
-            btns.addWidget(self._check_core_btn)
             btns.addWidget(self._update_core_btn)
             self._core_container.addLayout(btns)
 
@@ -928,7 +919,6 @@ class DashboardPage(QWidget):
 
     def set_core_status(self, message: str, busy: bool = False) -> None:
         self._core_status_lbl.setText(message)
-        self._check_core_btn.setEnabled(not busy)
         self._update_core_btn.setEnabled(not busy)
 
     def _open_geo_sources_dialog(self) -> None:

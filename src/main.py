@@ -1,4 +1,4 @@
-"""KotAWG entry point — macOS Apple Silicon Single-TUN AmneziaVPN Split-Tunneling Gateway (v1.02)."""
+"""KotAWG entry point — macOS Apple Silicon Single-TUN AmneziaVPN Split-Tunneling Gateway (v1.03)."""
 
 from __future__ import annotations
 
@@ -72,7 +72,7 @@ class NoWheelControlFilter(QObject):
 
 def main() -> int:
     logger = setup_logging()
-    logger.info("Starting KotAWG v1.02...")
+    logger.info("Starting KotAWG v1.03...")
 
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
@@ -121,9 +121,13 @@ def main() -> int:
                 logger.warning("Found orphaned route/DNS backup on startup — restoring clean routes...")
                 if sys.platform == "darwin" and hasattr(os, "geteuid") and os.geteuid() != 0:
                     from core.mac_privileged_supervisor import call_helper_daemon, is_helper_daemon_available
+                    from utils.logger import get_app_data_dir
 
                     if is_helper_daemon_available():
-                        call_helper_daemon({"action": "STOP"}, timeout=10.0)
+                        call_helper_daemon(
+                            {"action": "STOP", "data_dir": str(get_app_data_dir())},
+                            timeout=10.0,
+                        )
                     else:
                         logger.warning("macOS helper daemon unavailable; non-root self-heal cannot modify DNS.")
                 else:

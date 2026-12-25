@@ -145,24 +145,56 @@ def _set_service_dns_servers(service_name: str, servers: list[str]) -> bool:
     return ok
 
 
-def remove_nrpt_dns_shield() -> bool:
-    """Restore macOS network service DNS servers from backup (macOS equivalent of NRPT shield removal)."""
+def _list_all_network_services() -> list[str]:
+    """Return enabled macOS network service names via `networksetup -listallnetworkservices`."""
+    ok, out = _run_root_cmd(["/usr/sbin/networksetup", "-listallnetworkservices"], timeout=4.0)
+    if not ok or not out:
+        return []
+    services: list[str] = []
+    for line in out.splitlines():
+        s = line.strip()
+        if not s or s.startswith("*") or "denotes that a network service is disabled" in s.lower():
+            continue
+        services.append(s)
+    return services
+
+
+def _clear_stale_shield_dns_from_all_services(shield_ip: str = SHIELD_HIJACK_DNS) -> bool:
+    """Safety net: strip our virtual DNS IP (198.19.0.2) from ANY macOS service even if backup is missing."""
+    if sys.platform != "darwin" or os.geteuid() != 0:
+        return True
+    target_ip = _sanitize_ipv4_addr(shield_ip, default=SHIELD_HIJACK_DNS)
+    all_ok = True
+    for svc in _list_all_network_services():
+        cur = _get_service_dns_servers(svc)
+        if target_ip in cur:
+            cleaned = [s for s in cur if s != target_ip]
+            if not _set_service_dns_servers(svc, cleaned):
+                all_ok = False
+    return all_ok
+
+
+def remove_nrpt_dns_shield(shield_ip: str = SHIELD_HIJACK_DNS) -> bool:
+    """Restore macOS network service DNS servers from backup and sweep any leftover virtual DNS."""
     if sys.platform != "darwin":
         return True
     bf = _backup_file()
-    if not bf.exists():
-        flush_macos_dns_cache()
-        return True
-    try:
-        data = json.loads(bf.read_text(encoding="utf-8"))
-    except Exception:
-        data = {}
+    data: dict[str, object] = {}
+    if bf.exists():
+        try:
+            data = json.loads(bf.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
 
-    svc = str(data.get("dns_shield_service") or "").strip()
-    orig_dns = data.get("dns_shield_original_servers")
-    if svc and os.geteuid() == 0:
-        servers = [str(x) for x in orig_dns] if isinstance(orig_dns, list) else []
-        _set_service_dns_servers(svc, servers)
+    if os.geteuid() == 0:
+        svc = str(data.get("dns_shield_service") or "").strip()
+        orig_dns = data.get("dns_shield_original_servers")
+        saved_shield = str(data.get("tun_dns_ip") or shield_ip or SHIELD_HIJACK_DNS).strip()
+        if svc:
+            servers = [str(x) for x in orig_dns if str(x) != saved_shield] if isinstance(orig_dns, list) else []
+            _set_service_dns_servers(svc, servers)
+        # Always sweep all services so a missing/corrupt backup or interface switch can NEVER leave 198.19.0.2 behind
+        _clear_stale_shield_dns_from_all_services(saved_shield)
         flush_macos_dns_cache()
     return True
 
@@ -378,12 +410,19 @@ def apply_intercept_metrics(
 
     # Apply macOS DNS Shield on the active physical network service
     dns_shield_applied = False
-    svc_name = str(existing_backup.get("dns_shield_service") or "").strip()
-    if not svc_name and clean_phys:
-        svc_name = get_network_service_for_device(clean_phys)
+    prev_svc = str(existing_backup.get("dns_shield_service") or "").strip()
+    svc_name = get_network_service_for_device(clean_phys) if clean_phys else prev_svc
+
+    # If user switched physical interface (e.g. Wi-Fi -> Ethernet), restore the previous service's DNS first
+    if prev_svc and svc_name and prev_svc != svc_name:
+        prev_orig = existing_backup.get("dns_shield_original_servers")
+        prev_servers = [str(x) for x in prev_orig if str(x) != clean_tun_dns] if isinstance(prev_orig, list) else []
+        _set_service_dns_servers(prev_svc, prev_servers)
+        existing_backup.pop("dns_shield_original_servers", None)
+        existing_backup.pop("dns_shield_service", None)
 
     if smhnr_dns_shield and svc_name:
-        if "dns_shield_original_servers" not in existing_backup:
+        if "dns_shield_original_servers" not in existing_backup or existing_backup.get("dns_shield_service") != svc_name:
             orig_servers = _get_service_dns_servers(svc_name)
             # Never save our own virtual DNS as original
             orig_servers = [s for s in orig_servers if s != clean_tun_dns]
@@ -391,13 +430,14 @@ def apply_intercept_metrics(
             existing_backup["dns_shield_original_servers"] = orig_servers
         dns_shield_applied = _set_service_dns_servers(svc_name, [clean_tun_dns])
     elif not smhnr_dns_shield and existing_backup.get("dns_shield_service"):
-        remove_nrpt_dns_shield()
+        remove_nrpt_dns_shield(clean_tun_dns)
         existing_backup["dns_shield_active"] = False
 
     existing_backup["external_vpn_name"] = clean_vpn
     existing_backup["physical_adapter_name"] = clean_phys
     existing_backup["physical_gateway"] = clean_gw
     existing_backup["tun_name"] = clean_tun
+    existing_backup["tun_dns_ip"] = clean_tun_dns
     existing_backup["added_phys_endpoints"] = added_eps
     existing_backup["vpn_dns_prefixes"] = added_vpn_dns
     existing_backup["dns_shield_active"] = dns_shield_applied
@@ -430,7 +470,7 @@ def apply_intercept_metrics(
 
 
 def _list_bsd_routes_for_iface(iface_name: str) -> list[str]:
-    """Query `netstat -rn -f inet` and return all CIDR/host destinations currently bound to `iface_name`."""
+    """Query `netstat -rn -f inet` and return all destinations (including `default`) currently bound to `iface_name`."""
     clean = _sanitize_iface(iface_name)
     if not clean:
         return []
@@ -444,7 +484,7 @@ def _list_bsd_routes_for_iface(iface_name: str) -> list[str]:
         if len(parts) < 4:
             continue
         dest, _gw, _flags, iface = parts[0], parts[1], parts[2], parts[3]
-        if iface.lower() != clean.lower() or dest in ("Destination", "default"):
+        if iface.lower() != clean.lower() or dest == "Destination":
             continue
         if dest not in seen:
             seen.add(dest)
@@ -453,20 +493,32 @@ def _list_bsd_routes_for_iface(iface_name: str) -> list[str]:
 
 
 def _delete_tun_routes(tun_name: str, saved_routes: Optional[list[str]] = None) -> None:
-    """Remove saved dynamic TUN routes, fallback /2 routes, and any live BSD routes still bound to `tun_name`."""
+    """Remove saved dynamic TUN routes, fallback /1-/2 routes, and any live BSD routes still bound to `tun_name`."""
     clean_tun = _sanitize_iface(tun_name) or "utun19"
     candidates: list[str] = list(
         dict.fromkeys(
             _sanitize_ipv4_cidrs(saved_routes)
-            + ["0.0.0.0/2", "64.0.0.0/2", "128.0.0.0/2", "192.0.0.0/2"]
+            + [
+                "0.0.0.0/1",
+                "128.0.0.0/1",
+                "0.0.0.0/2",
+                "64.0.0.0/2",
+                "128.0.0.0/2",
+                "192.0.0.0/2",
+                "198.19.0.0/16",
+            ]
         )
     )
     for pfx in candidates:
         _run_root_cmd(["/sbin/route", "-n", "delete", "-net", pfx, "-interface", clean_tun])
-    # Sweep any remaining dynamically-split routes still present in the kernel table
+    # Sweep any remaining dynamically-split routes (including `default` and abbreviated BSD nets like `198.19`)
     for dest in _list_bsd_routes_for_iface(clean_tun):
-        flag = "-net" if "/" in dest else "-host"
-        _run_root_cmd(["/sbin/route", "-n", "delete", flag, dest, "-interface", clean_tun])
+        if dest == "default":
+            _run_root_cmd(["/sbin/route", "-n", "delete", "default", "-interface", clean_tun])
+        elif "/" in dest or dest.count(".") < 3:
+            _run_root_cmd(["/sbin/route", "-n", "delete", "-net", dest, "-interface", clean_tun])
+        else:
+            _run_root_cmd(["/sbin/route", "-n", "delete", "-host", dest, "-interface", clean_tun])
 
 
 def restore_intercept_metrics(
@@ -485,20 +537,21 @@ def restore_intercept_metrics(
             data = json.loads(bf.read_text(encoding="utf-8"))
         except Exception:
             data = {}
-    elif not fallback_vpn_name and not fallback_phys_name:
+
+    if os.geteuid() != 0:
         flush_macos_dns_cache()
         return True, ""
 
-    if os.geteuid() != 0:
-        return True, ""
-
-    # 1. Restore macOS network service DNS servers first
+    # 1. Restore macOS network service DNS servers first + sweep any service still holding 198.19.0.2
     dns_restored = True
+    saved_shield = str(data.get("tun_dns_ip") or SHIELD_HIJACK_DNS).strip()
     svc = str(data.get("dns_shield_service") or "").strip()
     orig_dns = data.get("dns_shield_original_servers")
     if svc:
-        servers = [str(x) for x in orig_dns] if isinstance(orig_dns, list) else []
+        servers = [str(x) for x in orig_dns if str(x) != saved_shield] if isinstance(orig_dns, list) else []
         dns_restored = _set_service_dns_servers(svc, servers)
+    if not _clear_stale_shield_dns_from_all_services(saved_shield):
+        dns_restored = False
 
     # 2. Remove temporary -ifscope routes added by KotAWG
     clean_phys = _sanitize_iface(str(data.get("physical_adapter_name") or fallback_phys_name or ""))

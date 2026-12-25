@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import re
 import subprocess
 import sys
 import time
@@ -387,8 +388,7 @@ class MainWindow(QMainWindow):
         self._dashboard_page.mtu_changed.connect(self._on_dashboard_mtu_changed)
         self._dashboard_page.update_geodata_requested.connect(self._on_update_geodata_requested)
         self._dashboard_page.geodata_urls_changed.connect(self._on_geodata_urls_changed)
-        self._dashboard_page.check_core_requested.connect(self._on_check_core_requested)
-        self._dashboard_page.update_core_requested.connect(self._on_update_core_requested)
+        self._dashboard_page.update_core_requested.connect(self._on_check_core_requested)
         self._dashboard_page.stats_period_changed.connect(self._refresh_traffic_stats_ui)
         self._dashboard_page.stats_reset_requested.connect(self._on_reset_traffic_stats)
 
@@ -415,13 +415,39 @@ class MainWindow(QMainWindow):
             self._tray.show()
 
     def _start_external_vpn_watcher(self) -> None:
+        self._net_recovery_timer = QTimer(self)
+        self._net_recovery_timer.setSingleShot(True)
+        self._net_recovery_timer.timeout.connect(self._execute_network_recovery)
         self._vpn_watcher = ExternalVpnWatcher(
             preferred_name=self._config.external_vpn_adapter,
             interval_ms=3500,
             parent=self,
         )
         self._vpn_watcher.external_vpn_changed.connect(self._on_external_vpn_state_changed)
+        self._vpn_watcher.network_recovered.connect(self._on_network_recovered)
         self._vpn_watcher.start()
+
+    def _on_network_recovered(self, reason: str) -> None:
+        self._refresh_environment_async(force_refresh=True)
+        if self._engine.state != GatewayState.RUNNING:
+            return
+        if reason == "sleep_wake":
+            self._diagnostics_page.append_log(
+                "INFO",
+                "Обнаружен выход из спящего режима — восстанавливаю маршруты и DNS шлюза...",
+            )
+            # Wait briefly for Wi-Fi / DHCP gateway to finish re-associating after wake
+            self._net_recovery_timer.start(1600)
+        else:
+            self._diagnostics_page.append_log(
+                "INFO",
+                "Обнаружена смена физического сетевого адаптера/шлюза — обновляю маршруты...",
+            )
+            self._net_recovery_timer.start(500)
+
+    def _execute_network_recovery(self) -> None:
+        if self._engine.state == GatewayState.RUNNING:
+            self._hot_reload_gateway()
 
     def _on_external_vpn_state_changed(self, adapter: Optional[NetworkAdapterInfo]) -> None:
         prev_dns = (
@@ -741,11 +767,25 @@ class MainWindow(QMainWindow):
         elif is_auto:
             return
 
-        self._dashboard_page.set_core_status(message, busy=False)
-        self._diagnostics_page.append_log("INFO" if ok else "WARNING", message)
+        en = get_language() == "en"
+        if not ok:
+            self._dashboard_page.set_core_status(message, busy=False)
+            self._diagnostics_page.append_log("WARNING", message)
+            return
 
-        if ok and latest_ver and latest_ver.lstrip("v") != local_ver.lstrip("v"):
-            en = get_language() == "en"
+        def _pv(s: str) -> tuple[int, ...]:
+            m = re.match(r"^[vV]?(\d+(?:\.\d+)*)", (s or "").strip())
+            return tuple(int(p) for p in m.group(1).split(".")) if m else ()
+
+        lv, tv = _pv(local_ver), _pv(latest_ver)
+        has_update = bool(latest_ver) and (not lv or (tv and tv > lv) or (not tv and latest_ver.lstrip("v") != local_ver.lstrip("v")))
+
+        if has_update:
+            status_txt = (
+                f"Update available: {latest_ver}" if en else f"Доступна новая версия: {latest_ver}"
+            )
+            self._dashboard_page.set_core_status(status_txt, busy=False)
+            self._diagnostics_page.append_log("INFO", status_txt)
             title = "Mihomo Core Update" if en else "Обновление ядра Mihomo"
             text = (
                 f"A new Mihomo core version is available: {local_ver} → {latest_ver}.\n\nUpdate now?"
@@ -761,6 +801,10 @@ class MainWindow(QMainWindow):
             )
             if reply == QMessageBox.StandardButton.Yes:
                 self._on_update_core_requested()
+        else:
+            up_to_date_txt = "Up to date" if en else "Версия актуальна"
+            self._dashboard_page.set_core_status(up_to_date_txt, busy=False)
+            self._diagnostics_page.append_log("INFO", f"{up_to_date_txt} ({local_ver}).")
 
     def _clear_worker(self, attr: str, worker: QThread) -> None:
         if getattr(self, attr, None) is worker:
@@ -819,17 +863,18 @@ class MainWindow(QMainWindow):
             self._cached_env["core_version"] = ver
             self._cached_env["core_path"] = path_or_err
             self._dashboard_page.set_core_info(ver, path_or_err)
-            status_msg = (
-                f"Core updated to {ver} ({tag})." if en else f"Ядро обновлено до {ver} ({tag})."
-            )
+            status_msg = "Up to date" if en else "Версия актуальна"
             self._dashboard_page.set_core_status(status_msg, busy=False)
-            self._diagnostics_page.append_log("INFO", f"{status_msg} ({path_or_err})")
+            self._diagnostics_page.append_log(
+                "INFO",
+                f"Ядро Mihomo обновлено: {ver} ({path_or_err})",
+            )
             if restart_after:
                 self._start_gateway()
             QMessageBox.information(
                 self,
                 "Mihomo Core Updated" if en else "Ядро Mihomo обновлено",
-                f"Installed version {ver}." if en else f"Установлена версия {ver}.",
+                f"Installed version: {ver}." if en else f"Установлена версия {ver}.",
             )
         else:
             err = (

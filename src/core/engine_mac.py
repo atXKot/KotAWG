@@ -862,11 +862,21 @@ class GatewayEngine:
                     self.api_client.close_all_connections(timeout=0.35)
                 except Exception:
                     pass
-                call_helper_daemon({"action": "STOP"}, timeout=10.0)
+                stop_payload = {"action": "STOP", "data_dir": str(get_app_data_dir())}
+                resp = call_helper_daemon(stop_payload, timeout=10.0)
+                if not resp or not resp.get("ok"):
+                    time.sleep(0.35)
+                    resp = call_helper_daemon(stop_payload, timeout=10.0)
                 self._using_daemon = False
                 self._state = GatewayState.STOPPED
-                self._emit_log("INFO", "Шлюз остановлен. Сетевые маршруты и DNS macOS восстановлены.")
-                return True, "Шлюз остановлен."
+                if resp and resp.get("ok"):
+                    self._emit_log("INFO", "Шлюз остановлен. Сетевые маршруты и DNS macOS восстановлены.")
+                    return True, "Шлюз остановлен."
+                self._emit_log(
+                    "WARNING",
+                    "Служба KotAWG не ответила при остановке — проверьте настройки DNS в macOS, если интернет не восстановился.",
+                )
+                return False, "Не удалось получить подтверждение остановки от службы KotAWG."
 
             if self._using_supervisor:
                 self._log_tail_stop.set()

@@ -46,8 +46,10 @@ try {
         if (-not $exe) { throw "В архиве Mihomo не найден .exe файл." }
         Copy-Item -Path $exe.FullName -Destination $mihomoDst -Force
         Write-Host "      Готово: $mihomoDst" -ForegroundColor Green
+        & $mihomoDst -v
     } else {
         Write-Host "[1/4] mihomo.exe уже на месте." -ForegroundColor DarkGreen
+        & $mihomoDst -v
     }
 
     # 2. Wintun DLL (amd64)

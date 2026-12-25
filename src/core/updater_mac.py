@@ -24,7 +24,7 @@ from utils.logger import get_executable_dir, get_privileged_bin_dir, get_project
 
 logger = logging.getLogger("netgate.updater")
 
-USER_AGENT = "KotAWG-Updater/1.02"
+USER_AGENT = "KotAWG-Updater/1.03"
 MAX_ARCHIVE_UNCOMPRESSED_BYTES = 160 * 1024 * 1024  # 160 MB guard
 MIHOMO_BIN_NAME = "mihomo"
 
@@ -234,7 +234,40 @@ def _atomic_replace_with_retry(src: Path, dst: Path, retries: int = 5) -> None:
 
 
 def install_staged_mihomo_binary(staged_bin: Path) -> tuple[bool, str, Path]:
-    """Atomically install verified mihomo arm64 binary into privileged binary directory."""
+    """Atomically install verified mihomo arm64 binary into root-owned privileged binary directory."""
+    if sys.platform == "darwin" and os.geteuid() != 0:
+        from core.mac_privileged_supervisor import call_helper_daemon, is_helper_daemon_available
+
+        if is_helper_daemon_available():
+            resp = call_helper_daemon(
+                {"action": "INSTALL_CORE", "staged_bin": str(staged_bin.resolve())},
+                timeout=20.0,
+            )
+            if resp and resp.get("ok"):
+                target_bin = Path(str(resp.get("target_path") or "/Library/Application Support/KotAWG/bin/mihomo"))
+                return True, f"Ядро Mihomo успешно обновлено ({target_bin}).", target_bin
+            err = (resp or {}).get("error") or "Служба KotAWG не смогла установить ядро."
+            raise RuntimeError(str(err))
+
+        # Fallback without LaunchDaemon: elevate once via native macOS admin prompt
+        import shlex
+        from utils.privileges import run_privileged_shell
+
+        target_dir = "/Library/Application Support/KotAWG/bin"
+        target_path = f"{target_dir}/{MIHOMO_BIN_NAME}"
+        cmd = (
+            f"mkdir -p {shlex.quote(target_dir)} && "
+            f"cp {shlex.quote(str(staged_bin.resolve()))} {shlex.quote(target_path + '.new')} && "
+            f"chown root:wheel {shlex.quote(target_path + '.new')} && "
+            f"chmod 755 {shlex.quote(target_path + '.new')} && "
+            f"codesign --force --sign - {shlex.quote(target_path + '.new')} >/dev/null 2>&1 || true; "
+            f"mv -f {shlex.quote(target_path + '.new')} {shlex.quote(target_path)}"
+        )
+        ok_priv, err_priv = run_privileged_shell(cmd)
+        if not ok_priv:
+            raise RuntimeError(f"Не удалось установить ядро Mihomo в {target_path}: {err_priv}")
+        return True, f"Ядро Mihomo успешно обновлено ({target_path}).", Path(target_path)
+
     priv_bin_dir = get_privileged_bin_dir()
     priv_bin_dir.mkdir(parents=True, exist_ok=True)
     target_bin = priv_bin_dir / MIHOMO_BIN_NAME
@@ -337,9 +370,9 @@ class CoreCheckWorker(QThread):
                 return tuple(int(p) for p in m.group(1).split(".")) if m else ()
             lv, tv = _pv(self._local_version), _pv(tag)
             if lv and tv and tv <= lv:
-                msg = f"У вас уже установлена последняя версия ядра Mihomo ({self._local_version})."
+                msg = f"Установлена актуальная версия ({self._local_version})."
             else:
-                msg = f"Доступно обновление на GitHub: {self._local_version} → {tag}."
+                msg = f"Доступно обновление: {self._local_version} → {tag}."
             self.finished_check.emit(True, self._local_version, tag, msg)
         except Exception as exc:
             self.finished_check.emit(False, self._local_version, "", f"Не удалось проверить GitHub: {exc}")
@@ -443,6 +476,8 @@ class CoreInstallWorker(QThread):
                 self._staged_exe.unlink(missing_ok=True)
             except OSError:
                 pass
+            if hasattr(self._engine, "_version_cache"):
+                self._engine._version_cache = None
             ver, _ = self._engine.get_local_mihomo_version()
             self.finished_install.emit(True, self._tag, ver, str(target_path), self._restart_after)
         except Exception as exc:

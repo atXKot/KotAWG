@@ -31,8 +31,8 @@ jobs:
       - name: Upload Windows Installer Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: KotAWG_1.02_Windows_x64
-          path: "src/dist/KotAWG_1.02_Windows_x64.exe"
+          name: KotAWG_1.03_Windows_x64
+          path: "src/dist/KotAWG_1.03_Windows_x64.exe"
 
   build-macos:
     runs-on: macos-15
@@ -58,12 +58,16 @@ jobs:
           chmod +x assets/bin/mihomo 2>/dev/null || true
           codesign --force --sign - assets/bin/mihomo 2>/dev/null || true
           if ! ./assets/bin/mihomo -v >/dev/null 2>&1; then
-            TAG=$(curl -fsSL https://api.github.com/repos/MetaCubeX/mihomo/releases/latest | python3 -c "import sys,json; print(json.load(sys.stdin)['tag_name'])")
+            EFFECTIVE_URL=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/MetaCubeX/mihomo/releases/latest)
+            TAG="${EFFECTIVE_URL##*/tag/}"
+            echo "Downloading Mihomo ${TAG} (darwin-arm64)..."
             curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/${TAG}/mihomo-darwin-arm64-${TAG}.gz" -o /tmp/mihomo.gz
             gunzip -c /tmp/mihomo.gz > assets/bin/mihomo
             chmod +x assets/bin/mihomo
             codesign --force --sign - assets/bin/mihomo 2>/dev/null || true
           fi
+          echo "Bundled Mihomo version:"
+          ./assets/bin/mihomo -v
           if [ ! -f assets/geodata/geoip.dat ]; then
             curl -fsSL "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat" -o assets/geodata/geoip.dat
           fi
@@ -86,5 +90,5 @@ jobs:
       - name: Upload macOS Installer Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: KotAWG_1.02_macOS_arm64
+          name: KotAWG_1.03_macOS_arm64
           path: "src/dist/KotAWG_*.pkg"

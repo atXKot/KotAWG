@@ -23,7 +23,7 @@ from utils.logger import get_executable_dir, get_privileged_bin_dir, get_project
 
 logger = logging.getLogger("netgate.updater")
 
-USER_AGENT = "KotAWG-Updater/1.02"
+USER_AGENT = "KotAWG-Updater/1.03"
 MAX_ARCHIVE_UNCOMPRESSED_BYTES = 160 * 1024 * 1024  # 160 MB ZipBomb guard
 
 
@@ -334,9 +334,9 @@ class CoreCheckWorker(QThread):
                 return tuple(int(p) for p in m.group(1).split(".")) if m else ()
             lv, tv = _pv(self._local_version), _pv(tag)
             if lv and tv and tv <= lv:
-                msg = f"У вас уже установлена последняя версия ядра Mihomo ({self._local_version})."
+                msg = f"Установлена актуальная версия ({self._local_version})."
             else:
-                msg = f"Доступно обновление на GitHub: {self._local_version} → {tag}."
+                msg = f"Доступно обновление: {self._local_version} → {tag}."
             self.finished_check.emit(True, self._local_version, tag, msg)
         except Exception as exc:
             self.finished_check.emit(False, self._local_version, "", f"Не удалось проверить GitHub: {exc}")
@@ -414,6 +414,13 @@ class CoreDownloadWorker(QThread):
 
             sha_note = " (SHA-256 подтверждён)" if expected_sha256 else ""
             self.ready_to_install.emit(True, tag, str(staged_path), f"Mihomo {tag} загружен и проверен{sha_note}.")
+        except OSError as exc:
+            logger.error("Core download failed: %s", exc)
+            if getattr(exc, "winerror", None) == 225:
+                msg = "Пожалуйста, обновите ядро Mihomo."
+            else:
+                msg = f"Ошибка загрузки ядра с GitHub: {exc}"
+            self.ready_to_install.emit(False, "", "", msg)
         except Exception as exc:
             logger.error("Core download failed: %s", exc)
             self.ready_to_install.emit(False, "", "", f"Ошибка загрузки ядра с GitHub: {exc}")
@@ -440,7 +447,13 @@ class CoreInstallWorker(QThread):
                 self._staged_exe.unlink(missing_ok=True)
             except OSError:
                 pass
+            if hasattr(self._engine, "_version_cache"):
+                self._engine._version_cache = None
             ver, _ = self._engine.get_local_mihomo_version()
             self.finished_install.emit(True, self._tag, ver, str(target_path), self._restart_after)
+        except OSError as exc:
+            logger.error("Core install failed: %s", exc)
+            msg = "Пожалуйста, обновите ядро Mihomo." if getattr(exc, "winerror", None) == 225 else str(exc)
+            self.finished_install.emit(False, self._tag, "", msg, False)
         except Exception as exc:
             self.finished_install.emit(False, self._tag, "", str(exc), False)

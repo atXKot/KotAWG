@@ -343,8 +343,15 @@ class _ManagedMihomoSession:
             )
             return {"ok": True, "route_ok": ok_r, "route_msg": msg_r}
 
-    def stop(self) -> dict[str, Any]:
+    def stop(self, data_dir: str = "") -> dict[str, Any]:
         with self._lock:
+            if data_dir:
+                try:
+                    safe_data_dir = _validate_safe_session_path(data_dir, expected_name="")
+                    if safe_data_dir.name in ("KotAWG", "data"):
+                        os.environ["KOTAWG_DATA_DIR"] = str(safe_data_dir)
+                except Exception:
+                    pass
             if self._watchdog_stop is not None:
                 self._watchdog_stop.set()
                 self._watchdog_stop = None
@@ -393,17 +400,17 @@ class _ManagedMihomoSession:
             if is_tun_adapter_present(self._tun_device):
                 cleanup_stale_tun_routes(self._tun_device)
 
-            if self._routes_modified:
-                rp = self._route_params
-                try:
-                    restore_intercept_metrics(
-                        fallback_vpn_name=str(rp.get("external_vpn_name") or ""),
-                        fallback_phys_name=str(rp.get("physical_adapter_name") or ""),
-                        fallback_phys_gateway=str(rp.get("physical_gateway") or ""),
-                    )
-                except Exception:
-                    pass
-                self._routes_modified = False
+            # Always restore routes & sweep stale virtual DNS even if daemon restarted mid-session
+            rp = self._route_params
+            try:
+                restore_intercept_metrics(
+                    fallback_vpn_name=str(rp.get("external_vpn_name") or ""),
+                    fallback_phys_name=str(rp.get("physical_adapter_name") or ""),
+                    fallback_phys_gateway=str(rp.get("physical_gateway") or ""),
+                )
+            except Exception:
+                pass
+            self._routes_modified = False
 
             return {"ok": True, "message": "Шлюз остановлен. Маршруты и DNS macOS восстановлены."}
 
@@ -448,6 +455,47 @@ def _configure_socket_permissions(sock_path: str) -> None:
         os.chmod(sock_path, 0o660)
 
 
+def _install_core_as_root(staged_raw: str) -> dict[str, Any]:
+    """Atomically install a verified staged mihomo binary into root-owned /Library/Application Support/KotAWG/bin."""
+    staged = _validate_safe_session_path(staged_raw, expected_name="mihomo_staged", must_exist=True)
+    if not staged.is_file() or staged.stat().st_size < 1_000_000:
+        raise ValueError("Некорректный файл обновления mihomo.")
+    target_dir = Path("/Library/Application Support/KotAWG/bin")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    os.chown(target_dir, 0, 0)
+    os.chmod(target_dir, 0o755)
+
+    target_bin = target_dir / "mihomo"
+    tmp_dst = target_dir / f"mihomo.{os.getpid()}.new"
+    try:
+        with staged.open("rb") as src_fp:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(str(tmp_dst), flags, 0o755)
+            with os.fdopen(fd, "wb") as dst_fp:
+                while True:
+                    chunk = src_fp.read(262144)
+                    if not chunk:
+                        break
+                    dst_fp.write(chunk)
+                dst_fp.flush()
+                os.fsync(dst_fp.fileno())
+        os.chown(tmp_dst, 0, 0)
+        os.chmod(tmp_dst, 0o755)
+        try:
+            subprocess.run(
+                ["/usr/bin/codesign", "--force", "--sign", "-", str(tmp_dst)],
+                capture_output=True,
+                timeout=10.0,
+            )
+        except Exception:
+            pass
+        os.replace(tmp_dst, target_bin)
+    except Exception:
+        tmp_dst.unlink(missing_ok=True)
+        raise
+    return {"ok": True, "target_path": str(target_bin)}
+
+
 def run_daemon() -> int:
     """Root LaunchDaemon entry point (`--kotawg-daemon`) serving `/var/run/kotawg_helper.sock` with zero idle wakeups."""
     sock_path = Path(HELPER_SOCKET_PATH)
@@ -458,6 +506,13 @@ def run_daemon() -> int:
             pass
 
     manager = _ManagedMihomoSession()
+    # Crash/reboot safety net: sweep any leftover 198.19.0.2 DNS or stale utun19 routes at daemon boot
+    try:
+        from network.route_guard import cleanup_stale_tun_routes
+
+        cleanup_stale_tun_routes("utun19")
+    except Exception:
+        pass
     shutdown_evt = threading.Event()
     wake_r, wake_w = socket.socketpair()
     wake_r.setblocking(False)
@@ -520,7 +575,9 @@ def run_daemon() -> int:
                             elif action == "RELOAD_ROUTES":
                                 resp = manager.reload_routes(dict(req.get("route_params") or {}))
                             elif action == "STOP":
-                                resp = manager.stop()
+                                resp = manager.stop(data_dir=str(req.get("data_dir") or ""))
+                            elif action == "INSTALL_CORE":
+                                resp = _install_core_as_root(str(req.get("staged_bin") or ""))
                             else:
                                 resp = {"ok": False, "error": f"Unknown action: {action}"}
                             conn.sendall((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
