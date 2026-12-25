@@ -70,8 +70,8 @@ _PHYSICAL_IFACE_PREFIXES = (
 @dataclass
 class NetworkAdapterInfo:
     name: str
-    description: str
-    interface_index: int
+    description: str = ""
+    interface_index: int = -1
     ipv4: str = ""
     gateway: str = ""
     dns_servers: list[str] = field(default_factory=list)
@@ -80,11 +80,20 @@ class NetworkAdapterInfo:
     has_default_route: bool = False
     is_physical: bool = True
     is_external_vpn: bool = False
+    status: str = "Up"
+    hardware_interface: bool = True
+    metric: int = 999999
+    network_service: str = ""
+
+    @property
+    def display_label(self) -> str:
+        ip_part = f" ({self.ipv4})" if self.ipv4 else ""
+        desc_part = f" — {self.description}" if self.description else ""
+        return f"{self.name}{ip_part}{desc_part}"
 
     @property
     def label(self) -> str:
-        ip_part = f" • {self.ipv4}" if self.ipv4 else ""
-        return f"{self.name}{ip_part}"
+        return self.display_label
 
 
 def _run_cmd(args: list[str], timeout: float = 3.5) -> str:

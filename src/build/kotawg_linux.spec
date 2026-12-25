@@ -20,10 +20,9 @@ for geo_name in ("geoip.dat", "geosite.dat"):
     if candidate.is_file():
         datas.append((str(candidate), "assets/geodata"))
 
-for asset_name in ("tips_qr.png", "atxkot_mascot.png", "atxkot_mascot.jpg", "cat_mascot.png"):
-    candidate = ROOT / "assets" / asset_name
-    if candidate.is_file():
-        datas.append((str(candidate), "assets"))
+qr_asset = ROOT / "assets" / "tips_qr.png"
+if qr_asset.is_file():
+    datas.append((str(qr_asset), "assets"))
 
 if ICON_PATH.is_file():
     datas.append((str(ICON_PATH), "assets/icons"))

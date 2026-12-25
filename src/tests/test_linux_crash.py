@@ -308,6 +308,54 @@ class TestLinuxCrashSuite(unittest.TestCase):
                         win._lang_combo.setCurrentIndex(0)
                         app.processEvents()
 
+                    # Verify DashboardPage.set_environment works with real Linux NetworkAdapterInfo objects
+                    from network.interface_detector_linux import NetworkAdapterInfo as LinuxAdapter
+
+                    fake_phys = LinuxAdapter(
+                        name="enp0s3",
+                        description="Ethernet",
+                        interface_index=2,
+                        ipv4="10.0.2.15",
+                        gateway="10.0.2.2",
+                        dns_servers=["10.0.2.3"],
+                        route_metric=100,
+                        interface_metric=100,
+                        has_default_route=True,
+                        is_physical=True,
+                        is_external_vpn=False,
+                    )
+                    fake_vpn = LinuxAdapter(
+                        name="amn0",
+                        description="External VPN (AmneziaVPN / WG)",
+                        interface_index=9,
+                        ipv4="100.115.63.252",
+                        gateway="",
+                        dns_servers=["100.64.0.1"],
+                        route_metric=1,
+                        interface_metric=1,
+                        has_default_route=True,
+                        is_physical=False,
+                        is_external_vpn=True,
+                    )
+                    win._dashboard_page.update_environment(
+                        config=win._config,
+                        adapters=[fake_phys],
+                        env_info={
+                            "is_admin": True,
+                            "mihomo_path": "/opt/KotAWG/_internal/assets/bin/mihomo",
+                            "has_geodata": True,
+                            "physical_adapter": fake_phys,
+                            "physical_adapters": [fake_phys],
+                            "external_vpns": [fake_vpn],
+                            "active_external_vpn": fake_vpn,
+                        },
+                    )
+                    app.processEvents()
+                    self.assertIn("amn0", win._dashboard_page._ext_vpn_badge.text())
+                    self.assertIn("enp0s3", win._dashboard_page._nic_combo.currentText())
+                    self.assertGreaterEqual(win._dashboard_page._ext_combo.count(), 2)
+                    self.assertFalse(win._dashboard_page._updating_combos)
+
                     # Stress window resizing (wide -> medium -> narrow -> collapsed -> wide)
                     win.show()
                     win.resize(1440, 900)
