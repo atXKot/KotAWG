@@ -179,6 +179,9 @@ class TestLinuxCrashSuite(unittest.TestCase):
                 self.assertIn("100.64.0.1/32", saved["vpn_dns_prefixes"])
                 self.assertNotIn("100.64.0.1/32", saved["pre_existing_vpn_routes"])
                 self.assertIn("100.64.0.0/10", saved["pre_existing_vpn_routes"])
+                # Verify Anti-Loop ip rule pref 8995 exists for VPN server endpoint even if route pre-existed!
+                self.assertIn(["-4", "rule", "add", "pref", "8995", "to", "185.10.20.30/32", "lookup", "main"], saved["added_ip_rules"])
+                self.assertIn(["-4", "rule", "add", "pref", "8994", "to", "198.19.0.0/16", "lookup", "2022"], saved["added_ip_rules"])
 
                 # 3. STOP -> restore everything cleanly
                 ok_rest, _ = rg.restore_intercept_metrics()

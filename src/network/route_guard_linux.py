@@ -394,7 +394,7 @@ def apply_intercept_metrics(
     # while Fake-IP 198.19.0.0/16 gets blackholed!
     added_ip_rules: list[list[str]] = []
     if use_split_slash1 and clean_vpn:
-        # 1. Bypass table 2022 for LAN subnets, VPN server /32 endpoints, and VPN DNS prefixes
+        # 1. Bypass table 2022 for LAN subnets, ALL VPN server /32 endpoints (incl. pre-existing!), and VPN DNS prefixes
         bypass_to_main = [
             "127.0.0.0/8",
             "10.0.0.0/8",
@@ -402,9 +402,12 @@ def apply_intercept_metrics(
             "192.168.0.0/16",
             "169.254.0.0/16",
             "224.0.0.0/4",
+            *_sanitize_ipv4_cidrs(vpn_endpoint_cidrs, only_slash32=True),
             *_sanitize_ipv4_cidrs(existing_backup.get("added_phys_endpoints") if isinstance(existing_backup.get("added_phys_endpoints"), list) else [], only_slash32=True),
             *_sanitize_ipv4_cidrs(_collect_vpn_dns_prefixes(external_vpn_dns)),
         ]
+        prev_rules_raw = existing_backup.get("added_ip_rules") if isinstance(existing_backup.get("added_ip_rules"), list) else []
+        already_installed = {tuple(str(x) for x in r) for r in prev_rules_raw if isinstance(r, list)}
         # Deduplicate while preserving order
         seen_bp: set[str] = set()
         for cidr in bypass_to_main:
@@ -412,12 +415,14 @@ def apply_intercept_metrics(
                 continue
             seen_bp.add(cidr)
             rule_args = ["-4", "rule", "add", "pref", "8995", "to", cidr, "lookup", "main"]
-            _run_root_cmd([_ip_bin(), *rule_args], timeout=3.0)
+            if tuple(rule_args) not in already_installed:
+                _run_root_cmd([_ip_bin(), *rule_args], timeout=3.0)
             added_ip_rules.append(rule_args)
 
         # 2. Ensure Fake-IP range (198.19.0.0/16) ALWAYS enters kotawg0 (table 2022)
         fakeip_rule = ["-4", "rule", "add", "pref", "8994", "to", "198.19.0.0/16", "lookup", "2022"]
-        _run_root_cmd([_ip_bin(), *fakeip_rule], timeout=3.0)
+        if tuple(fakeip_rule) not in already_installed:
+            _run_root_cmd([_ip_bin(), *fakeip_rule], timeout=3.0)
         added_ip_rules.append(fakeip_rule)
 
         # 3. Remove Mihomo's `suppress_prefixlength 0` rule so AmneziaVPN's /1 routes in `main`
