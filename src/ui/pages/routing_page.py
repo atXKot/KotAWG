@@ -310,7 +310,11 @@ class RoutingPage(QWidget):
         query_row = QHBoxLayout()
         query_row.setSpacing(10)
         self._query_input = QLineEdit()
-        app_ex = "Discord.app" if sys.platform == "darwin" else "discord.exe"
+        app_ex = (
+            "Discord.app"
+            if sys.platform == "darwin"
+            else ("discord" if sys.platform.startswith("linux") else "discord.exe")
+        )
         self._query_input.setPlaceholderText(
             f"Введите домен, IP или программу (напр. sberbank.ru, chatgpt.com, youtube.com, {app_ex})"
         )
@@ -781,7 +785,11 @@ class RoutingPage(QWidget):
         val_row = QHBoxLayout()
         val_row.setSpacing(8)
         val_edit = QLineEdit(editing.value if editing else "")
-        app_ex = "Discord.app" if sys.platform == "darwin" else "discord.exe"
+        app_ex = (
+            "Discord.app"
+            if sys.platform == "darwin"
+            else ("discord" if sys.platform.startswith("linux") else "discord.exe")
+        )
         val_edit.setPlaceholderText(f"e.g.: {app_ex}" if en else f"Например: {app_ex}")
         val_row.addWidget(val_edit, 1)
 
@@ -789,7 +797,11 @@ class RoutingPage(QWidget):
         browse_btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
         def _pick() -> None:
-            flt = "macOS Apps (*.app);;All files (*)" if sys.platform == "darwin" else "Windows Programs (*.exe);;All files (*)"
+            flt = (
+                "macOS Apps (*.app);;All files (*)"
+                if sys.platform == "darwin"
+                else ("All files (*)" if sys.platform.startswith("linux") else "Windows Programs (*.exe);;All files (*)")
+            )
             path, _ = QFileDialog.getOpenFileName(
                 dlg,
                 "Select application" if en else "Выберите программу",
@@ -918,7 +930,11 @@ class RoutingPage(QWidget):
             browse_btn.setVisible(cur_rt == RuleType.PROCESS_NAME)
 
         def _pick() -> None:
-            flt = "macOS Apps (*.app);;All files (*)" if sys.platform == "darwin" else "Программы (*.exe);;Все файлы (*)"
+            flt = (
+                "macOS Apps (*.app);;All files (*)"
+                if sys.platform == "darwin"
+                else ("Все файлы (*)" if sys.platform.startswith("linux") else "Программы (*.exe);;Все файлы (*)")
+            )
             path, _ = QFileDialog.getOpenFileName(dlg, "Select application" if en else "Выберите программу", "", flt)
             if path:
                 val_edit.setText(normalize_process_name(path))
@@ -1097,7 +1113,11 @@ class RoutingPage(QWidget):
                 RuleType.DOMAIN_SUFFIX: "Домен+" if not en else "Domain+",
                 RuleType.DOMAIN: "Домен" if not en else "Domain",
                 RuleType.IP_CIDR: "CIDR",
-                RuleType.PROCESS_NAME: ".app" if sys.platform == "darwin" else ".exe",
+                RuleType.PROCESS_NAME: (
+                    ".app"
+                    if sys.platform == "darwin"
+                    else ("bin" if sys.platform.startswith("linux") else ".exe")
+                ),
             }.get(rule.rule_type, rule.rule_type.value)
             type_lbl = QLabel(type_tag)
             type_lbl.setStyleSheet(
@@ -1274,7 +1294,11 @@ class RoutingPage(QWidget):
         self._t_title.setText(
             "Route Check (where traffic will go)" if en else "Проверка маршрута (куда пойдёт трафик)"
         )
-        app_ex = "Discord.app" if sys.platform == "darwin" else "discord.exe"
+        app_ex = (
+            "Discord.app"
+            if sys.platform == "darwin"
+            else ("discord" if sys.platform.startswith("linux") else "discord.exe")
+        )
         self._query_input.setPlaceholderText(
             f"Enter domain, IP or app (e.g. sberbank.ru, chatgpt.com, youtube.com, {app_ex})"
             if en

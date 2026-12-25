@@ -562,7 +562,7 @@ def _install_core_as_root(repo: str = "") -> dict[str, Any]:
         size, actual_sha256 = _stream_download(
             dl_url,
             gz_path,
-            timeout=(6.0, 25.0),
+            timeout=(15.0, 30.0),
             allowed_hosts=GITHUB_DOWNLOAD_HOSTS,
         )
         if size < 1_000_000:

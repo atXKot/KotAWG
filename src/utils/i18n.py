@@ -5,10 +5,21 @@ from __future__ import annotations
 import sys
 
 _CURRENT_LANG = "ru"
-_OS_NAME = "macOS" if sys.platform == "darwin" else "Windows"
-_TRAY_NAME_RU = "строку меню macOS" if sys.platform == "darwin" else "системный трей Windows"
-_TRAY_NAME_EN = "macOS menu bar" if sys.platform == "darwin" else "Windows system tray"
-_APP_EXAMPLE = "Discord.app" if sys.platform == "darwin" else "game.exe"
+if sys.platform == "darwin":
+    _OS_NAME = "macOS"
+    _TRAY_NAME_RU = "строку меню macOS"
+    _TRAY_NAME_EN = "macOS menu bar"
+    _APP_EXAMPLE = "Discord.app"
+elif sys.platform.startswith("linux"):
+    _OS_NAME = "Linux"
+    _TRAY_NAME_RU = "системный трей Linux"
+    _TRAY_NAME_EN = "Linux system tray"
+    _APP_EXAMPLE = "discord"
+else:
+    _OS_NAME = "Windows"
+    _TRAY_NAME_RU = "системный трей Windows"
+    _TRAY_NAME_EN = "Windows system tray"
+    _APP_EXAMPLE = "game.exe"
 
 
 def set_language(lang: str) -> None:

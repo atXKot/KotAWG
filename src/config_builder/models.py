@@ -94,7 +94,11 @@ class RuleType(str, Enum):
 
     @property
     def label_ru(self) -> str:
-        app_ext = ".app" if sys.platform == "darwin" else ".exe"
+        app_ext = (
+            ".app"
+            if sys.platform == "darwin"
+            else ("процесс" if sys.platform.startswith("linux") else ".exe")
+        )
         return {
             RuleType.DOMAIN_SUFFIX: "Домен + поддомены",
             RuleType.DOMAIN: "Точный домен",
@@ -104,7 +108,11 @@ class RuleType(str, Enum):
 
     @property
     def label_en(self) -> str:
-        app_ext = ".app" if sys.platform == "darwin" else ".exe"
+        app_ext = (
+            ".app"
+            if sys.platform == "darwin"
+            else ("process" if sys.platform.startswith("linux") else ".exe")
+        )
         return {
             RuleType.DOMAIN_SUFFIX: "Domain + subdomains",
             RuleType.DOMAIN: "Exact domain",

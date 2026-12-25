@@ -95,7 +95,11 @@ def test_route(
     cleaned = raw_query.strip()
     if not cleaned:
         import sys
-        app_ext = ".app" if sys.platform == "darwin" else ".exe"
+        app_ext = (
+            ".app"
+            if sys.platform == "darwin"
+            else ("process" if sys.platform.startswith("linux") else ".exe")
+        )
         raise ValueError(
             f"Enter a domain, IP address, or application ({app_ext})"
             if en

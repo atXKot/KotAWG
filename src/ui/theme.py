@@ -139,7 +139,7 @@ def _ensure_checkmark_png(is_dark: bool) -> str:
 
 
 def detect_windows_theme() -> str:
-    """Detect system light/dark mode (macOS AppleInterfaceStyle); defaults to 'dark'."""
+    """Detect system light/dark mode (macOS AppleInterfaceStyle / Linux desktop); defaults to 'dark'."""
     if sys.platform == "darwin":
         try:
             import subprocess
@@ -153,6 +153,29 @@ def detect_windows_theme() -> str:
             return "dark" if proc.returncode == 0 and "dark" in proc.stdout.lower() else "light"
         except Exception:
             return "dark"
+    if sys.platform.startswith("linux"):
+        try:
+            import os
+            import subprocess
+
+            proc = subprocess.run(
+                ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"],
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+            )
+            if proc.returncode == 0:
+                out = proc.stdout.lower()
+                if "light" in out:
+                    return "light"
+                if "dark" in out:
+                    return "dark"
+            gtk_theme = os.environ.get("GTK_THEME", "").lower()
+            if "light" in gtk_theme:
+                return "light"
+        except Exception:
+            pass
+        return "dark"
     return "dark"
 
 

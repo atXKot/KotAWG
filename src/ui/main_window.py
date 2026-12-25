@@ -206,6 +206,11 @@ class RouteResetWorker(QThread):
                 )
             elif sys.platform == "darwin":
                 subprocess.run(["dscacheutil", "-flushcache"], capture_output=True, timeout=5)
+            elif sys.platform.startswith("linux"):
+                try:
+                    subprocess.run(["resolvectl", "flush-caches"], capture_output=True, timeout=5)
+                except FileNotFoundError:
+                    pass
             self.finished_reset.emit(True, "Соединения, кэш Fake-IP и DNS-кэш ОС сброшены.")
         except Exception as exc:
             self.finished_reset.emit(False, str(exc))
@@ -503,15 +508,16 @@ class MainWindow(QMainWindow):
         if self._engine.state != GatewayState.RUNNING:
             return
         if reason == "sleep_wake":
-            if sys.platform == "darwin" and getattr(self._engine, "_using_daemon", False):
+            if (sys.platform == "darwin" or sys.platform.startswith("linux")) and getattr(self._engine, "_using_daemon", False):
                 if self._wake_worker is not None and self._wake_worker.isRunning():
                     return
                 self._mac_sleep_watch_timer.stop()
                 self._net_recovery_timer.stop()
                 self._stop_telemetry_workers(blocking=False)
+                _os_tag = "macOS" if sys.platform == "darwin" else "Linux"
                 self._diagnostics_page.append_log(
                     "INFO",
-                    "Обнаружен выход из сна macOS — сбрасываю старый utun/DNS и перезапускаю шлюз после восстановления Wi-Fi и AmneziaVPN...",
+                    f"Обнаружен выход из сна {_os_tag} — сбрасываю старый TUN/DNS и перезапускаю шлюз после восстановления сети и AmneziaVPN...",
                 )
                 self._set_ui_state(
                     GatewayState.STARTING,
@@ -1144,7 +1150,7 @@ class MainWindow(QMainWindow):
                 ext_dns = self._engine.active_external_vpn.dns_servers if self._engine.active_external_vpn else []
                 self._set_ui_state(GatewayState.RUNNING, self._format_running_detail())
                 self._start_telemetry_workers()
-                if sys.platform == "darwin" and hasattr(self, "_mac_sleep_watch_timer"):
+                if (sys.platform == "darwin" or sys.platform.startswith("linux")) and hasattr(self, "_mac_sleep_watch_timer"):
                     self._sleep_watch_wall = time.time()
                     self._sleep_watch_mono = time.monotonic()
                     self._mac_sleep_watch_timer.start()
@@ -1166,7 +1172,11 @@ class MainWindow(QMainWindow):
         elif action == "stop":
             self._stop_telemetry_workers(blocking=False)
             en = get_language() == "en"
-            os_lbl = "macOS" if sys.platform == "darwin" else "Windows"
+            os_lbl = (
+                "macOS"
+                if sys.platform == "darwin"
+                else ("Linux" if sys.platform.startswith("linux") else "Windows")
+            )
             if ok:
                 stop_detail = (
                     f"Gateway stopped. KotAWG removed, {os_lbl} and AmneziaVPN routes restored."

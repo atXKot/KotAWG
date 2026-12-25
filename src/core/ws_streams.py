@@ -406,6 +406,8 @@ class _OsNetworkChangeListener:
             return self._start_windows()
         if sys.platform == "darwin":
             return self._start_macos()
+        if sys.platform.startswith("linux"):
+            return self._start_linux()
         return False
 
     def _start_windows(self) -> bool:
@@ -483,6 +485,54 @@ class _OsNetworkChangeListener:
             return True
         except Exception as exc:
             logger.debug("macOS AF_ROUTE listener unavailable, using fallback: %s", exc)
+            self.close()
+            return False
+
+    def _start_linux(self) -> bool:
+        af_netlink = getattr(socket, "AF_NETLINK", None)
+        netlink_route = getattr(socket, "NETLINK_ROUTE", None)
+        if af_netlink is None or netlink_route is None:
+            return False
+        try:
+            # RTMGRP_LINK (0x1) | RTMGRP_IPV4_IFADDR (0x10) | RTMGRP_IPV4_ROUTE (0x40)
+            rt_sock = socket.socket(af_netlink, socket.SOCK_RAW, netlink_route)
+            rt_sock.bind((0, 0x1 | 0x10 | 0x40))
+            rt_sock.setblocking(False)
+            wake_r, wake_w = socket.socketpair()
+            wake_r.setblocking(False)
+            wake_w.setblocking(False)
+            self._mac_rt_sock = rt_sock
+            self._mac_wake_r = wake_r
+            self._mac_wake_w = wake_w
+
+            def _netlink_loop() -> None:
+                while not self._closed:
+                    try:
+                        readable, _, _ = select.select([rt_sock, wake_r], [], [])
+                    except (OSError, ValueError):
+                        break
+                    if wake_r in readable:
+                        try:
+                            wake_r.recv(64)
+                        except OSError:
+                            pass
+                        break
+                    if rt_sock in readable:
+                        try:
+                            while True:
+                                rt_sock.recv(8192)
+                        except BlockingIOError:
+                            pass
+                        except OSError:
+                            break
+                        self._wake_event.set()
+
+            self._mac_thread = threading.Thread(target=_netlink_loop, name="LinuxNetlinkEvents", daemon=True)
+            self._mac_thread.start()
+            self.event_driven = True
+            return True
+        except Exception as exc:
+            logger.debug("Linux AF_NETLINK listener unavailable, using fallback: %s", exc)
             self.close()
             return False
 

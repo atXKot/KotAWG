@@ -1021,7 +1021,11 @@ class DashboardPage(QWidget):
         if not is_admin:
             warnings.append("Приложение запущено без прав Администратора — создание KotAWG невозможно.")
         if not mihomo_path:
-            bin_hint = "mihomo (macOS arm64)" if sys.platform == "darwin" else "mihomo.exe"
+            bin_hint = (
+                "mihomo (macOS arm64)"
+                if sys.platform == "darwin"
+                else ("mihomo (Linux x64)" if sys.platform.startswith("linux") else "mihomo.exe")
+            )
             warnings.append(f"Не найден бинарник {bin_hint} в папке assets/bin/.")
 
         if warnings:

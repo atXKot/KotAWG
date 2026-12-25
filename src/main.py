@@ -1,4 +1,4 @@
-"""KotAWG entry point — macOS Apple Silicon Single-TUN AmneziaVPN Split-Tunneling Gateway (v1.04)."""
+"""KotAWG entry point — Cross-platform (Windows, macOS & Linux) Single-TUN AmneziaVPN Split-Tunneling Gateway (v1.04)."""
 
 from __future__ import annotations
 
@@ -7,9 +7,12 @@ import os
 import signal
 import sys
 
-# Fast-path headless entry points for macOS privileged LaunchDaemon / supervisor (zero Qt overhead)
+# Fast-path headless entry points for macOS/Linux privileged daemon / supervisor (zero Qt overhead)
 if "--kotawg-daemon" in sys.argv:
-    from core.mac_privileged_supervisor import run_daemon
+    if sys.platform.startswith("linux"):
+        from core.linux_privileged_supervisor import run_daemon
+    else:
+        from core.mac_privileged_supervisor import run_daemon
 
     raise SystemExit(run_daemon())
 
@@ -87,17 +90,27 @@ def main() -> int:
     )
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
-    base_family = "SF Pro Text" if sys.platform == "darwin" else "Segoe UI Variable Text"
+    if sys.platform == "darwin":
+        base_family = "SF Pro Text"
+    elif sys.platform.startswith("linux"):
+        base_family = "Noto Sans"
+    else:
+        base_family = "Segoe UI Variable Text"
     app_font = QFont(base_family)
+    app_font.setStyleHint(QFont.StyleHint.SansSerif)
     app_font.setPixelSize(14)
     app_font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias | QFont.StyleStrategy.PreferQuality)
     if sys.platform == "darwin":
         app_font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+    elif sys.platform.startswith("linux"):
+        app_font.setHintingPreference(QFont.HintingPreference.PreferDefaultHinting)
     else:
         app_font.setHintingPreference(QFont.HintingPreference.PreferFullHinting)
     app.setFont(app_font)
     app.setApplicationName("KotAWG")
     app.setOrganizationName("KotAWG")
+    if sys.platform.startswith("linux") and hasattr(app, "setDesktopFileName"):
+        app.setDesktopFileName("kotawg")
     app.setQuitOnLastWindowClosed(False)
 
     wheel_filter = NoWheelControlFilter(app)
@@ -138,6 +151,17 @@ def main() -> int:
                         )
                     else:
                         logger.warning("macOS helper daemon unavailable; non-root self-heal cannot modify DNS.")
+                elif sys.platform.startswith("linux") and hasattr(os, "geteuid") and os.geteuid() != 0:
+                    from core.linux_privileged_supervisor import call_helper_daemon, is_helper_daemon_available
+                    from utils.logger import get_app_data_dir
+
+                    if is_helper_daemon_available():
+                        call_helper_daemon(
+                            {"action": "STOP", "data_dir": str(get_app_data_dir())},
+                            timeout=10.0,
+                        )
+                    else:
+                        logger.warning("Linux helper daemon unavailable; non-root self-heal cannot modify routes/DNS.")
                 else:
                     restore_intercept_metrics()
             else:

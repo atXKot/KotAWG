@@ -175,7 +175,21 @@ _AI_VPN_PROCESSES_MAC: list[str] = [
     "Claude",
     "Cursor",
 ]
-AI_VPN_PROCESSES: list[str] = _AI_VPN_PROCESSES_MAC if sys.platform == "darwin" else _AI_VPN_PROCESSES_WIN
+_AI_VPN_PROCESSES_LINUX: list[str] = [
+    "ChatGPT",
+    "chatgpt",
+    "Gemini",
+    "gemini",
+    "Claude",
+    "claude",
+    "Cursor",
+    "cursor",
+]
+AI_VPN_PROCESSES: list[str] = (
+    _AI_VPN_PROCESSES_MAC
+    if sys.platform == "darwin"
+    else (_AI_VPN_PROCESSES_LINUX if sys.platform.startswith("linux") else _AI_VPN_PROCESSES_WIN)
+)
 
 
 def build_doh_block_rules() -> list[str]:
@@ -243,8 +257,37 @@ _EXTERNAL_VPN_PROCESSES_MAC: list[str] = [
     "sslocal",
     "Happ",
 ]
+_EXTERNAL_VPN_PROCESSES_LINUX: list[str] = [
+    "AmneziaVPN",
+    "AmneziaVPN-service",
+    "AmneziaWG",
+    "amneziawg-go",
+    "awg",
+    "wireguard-go",
+    "wg-quick",
+    "xray",
+    "xray-core",
+    "amnezia-xray",
+    "v2ray",
+    "openvpn",
+    "amnezia-openvpn",
+    "Outline",
+    "tun2socks",
+    "amnezia-tun2socks",
+    "sing-box",
+    "ck-client",
+    "ss-local",
+    "sslocal",
+    "Happ",
+]
 EXTERNAL_VPN_CLIENT_PROCESSES: list[str] = (
-    _EXTERNAL_VPN_PROCESSES_MAC if sys.platform == "darwin" else _EXTERNAL_VPN_PROCESSES_WIN
+    _EXTERNAL_VPN_PROCESSES_MAC
+    if sys.platform == "darwin"
+    else (
+        _EXTERNAL_VPN_PROCESSES_LINUX
+        if sys.platform.startswith("linux")
+        else _EXTERNAL_VPN_PROCESSES_WIN
+    )
 )
 
 # Full executable path regexes for VPN suites whose helper binaries live inside their install directory

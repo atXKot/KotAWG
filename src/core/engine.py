@@ -1,9 +1,11 @@
-"""Platform dispatcher for core.engine (Windows & macOS)."""
+"""Platform dispatcher for core.engine (Windows, macOS & Linux)."""
 
 import sys
 
 if sys.platform == "darwin":
     from core import engine_mac as _impl
+elif sys.platform.startswith("linux"):
+    from core import engine_linux as _impl
 else:
     from core import engine_win as _impl
 

@@ -215,7 +215,7 @@ def check_latest_mihomo_release(repo: str = DEFAULT_MIHOMO_REPO, timeout: float 
 def _stream_download(
     url: str,
     dst: Path,
-    timeout: float | tuple[float, float] = (6.0, 25.0),
+    timeout: float | tuple[float, float] = (15.0, 30.0),
     max_bytes: int = MAX_ARCHIVE_UNCOMPRESSED_BYTES,
     allowed_hosts: Optional[tuple[str, ...]] = None,
     session: Optional[requests.Session] = None,
@@ -361,7 +361,7 @@ class GeodataUpdateWorker(QThread):
                 size, _sha = _stream_download(
                     url,
                     tmp_file,
-                    timeout=(6.0, 25.0),
+                    timeout=(15.0, 30.0),
                     session=self._session,
                     cancel_event=self._cancel,
                 )
@@ -462,7 +462,7 @@ class CoreDownloadWorker(QThread):
             size, actual_sha256 = _stream_download(
                 dl_url,
                 zip_path,
-                timeout=(6.0, 25.0),
+                timeout=(15.0, 30.0),
                 allowed_hosts=GITHUB_DOWNLOAD_HOSTS,
                 session=self._session,
                 cancel_event=self._cancel,

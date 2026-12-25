@@ -22,7 +22,11 @@ from config_builder.presets import (
 )
 from utils.formatting import is_ip_address, normalize_cidr
 
-TUN_DEVICE_NAME = "utun19" if sys.platform == "darwin" else "KotAWG"
+TUN_DEVICE_NAME = (
+    "utun19"
+    if sys.platform == "darwin"
+    else ("kotawg0" if sys.platform.startswith("linux") else "KotAWG")
+)
 DIRECT_PHYSICAL_PROXY_NAME = "DIRECT-PHYSICAL"
 TUNNEL_1_PROXY_NAME = "TUNNEL-1-NODE"
 TUNNEL_2_PROXY_NAME = "TUNNEL-2-NODE"

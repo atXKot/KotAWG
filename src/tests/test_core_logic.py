@@ -131,7 +131,7 @@ class TestKotAWGThreeModes(unittest.TestCase):
         rules = parsed["rules"]
         self.assertIn("DOMAIN-SUFFIX,chatgpt.com,REJECT", rules)
         self.assertIn("DOMAIN-SUFFIX,gemini.google.com,REJECT", rules)
-        gemini_proc = "Gemini" if sys.platform == "darwin" else "Gemini.exe"
+        gemini_proc = "Gemini" if sys.platform != "win32" else "Gemini.exe"
         self.assertIn(f"PROCESS-NAME,{gemini_proc},REJECT", rules)
         self.assertFalse(parsed["tun"]["strict-route"])
 
@@ -149,7 +149,7 @@ class TestKotAWGThreeModes(unittest.TestCase):
         parsed = yaml.safe_load(res.yaml_text)
         rules = parsed["rules"]
         self.assertNotIn(f"GEOSITE,category-ru,{DIRECT_PHYSICAL_PROXY_NAME}", rules)
-        amnezia_proc = "AmneziaVPN" if sys.platform == "darwin" else "AmneziaVPN.exe"
+        amnezia_proc = "AmneziaVPN" if sys.platform != "win32" else "AmneziaVPN.exe"
         self.assertIn(f"PROCESS-NAME,{amnezia_proc},{DIRECT_PHYSICAL_PROXY_NAME}", rules)
         self.assertEqual(rules[-1], "MATCH,TUNNEL-1")
 
@@ -201,7 +201,7 @@ class TestKotAWGThreeModes(unittest.TestCase):
             test_route("online.sberbank.ru", cfg2, "Ethernet 3", True, "AmneziaVPN").target_stream,
             StreamType.TUNNEL_1,
         )
-        amnezia_proc = "AmneziaVPN" if sys.platform == "darwin" else "AmneziaVPN.exe"
+        amnezia_proc = "AmneziaVPN" if sys.platform != "win32" else "AmneziaVPN.exe"
         self.assertEqual(
             test_route(amnezia_proc, cfg2, "Ethernet 3", True, "AmneziaVPN").target_stream,
             StreamType.DIRECT,
@@ -326,7 +326,7 @@ class TestKotAWGThreeModes(unittest.TestCase):
         self.assertNotIn("1.1.1.1:53", parsed["tun"]["dns-hijack"])
         self.assertIn("198.19.0.2:53", parsed["tun"]["dns-hijack"])
         self.assertIn(f"PROCESS-PATH-REGEX,(?i).*amneziavpn.*,{DIRECT_PHYSICAL_PROXY_NAME}", parsed["rules"])
-        xray_proc = "xray" if sys.platform == "darwin" else "xray.exe"
+        xray_proc = "xray" if sys.platform != "win32" else "xray.exe"
         self.assertIn(f"PROCESS-NAME,{xray_proc},{DIRECT_PHYSICAL_PROXY_NAME}", parsed["rules"])
         self.assertIn(f"IP-CIDR,185.10.20.30/32,{DIRECT_PHYSICAL_PROXY_NAME},no-resolve", parsed["rules"])
 
@@ -1019,6 +1019,60 @@ class TestKotAWGThreeModes(unittest.TestCase):
         )
         parsed = yaml.safe_load(gen.yaml_text)
         self.assertEqual(parsed["find-process-mode"], "strict")
+
+    def test_linux_port_modules_and_guards(self) -> None:
+        """Verify Linux adapter detection, route sanitization, SSRF URL guard, and UI labels."""
+        from unittest import mock
+        from core.updater_linux import _validate_safe_https_url as linux_validate_url
+        from network.interface_detector_linux import (
+            _is_external_vpn_name as linux_is_ext_vpn,
+            _is_virtual_name as linux_is_virtual,
+        )
+        from network.route_guard_linux import (
+            _sanitize_iface as linux_sanitize_iface,
+            _sanitize_ipv4_cidrs as linux_sanitize_cidrs,
+        )
+
+        # Physical vs virtual vs external VPN classification on Linux
+        self.assertFalse(linux_is_virtual("enp3s0"))
+        self.assertFalse(linux_is_virtual("wlp2s0"))
+        self.assertFalse(linux_is_virtual("eth0"))
+        self.assertTrue(linux_is_virtual("docker0"))
+        self.assertTrue(linux_is_virtual("veth1a2b3c"))
+        self.assertTrue(linux_is_virtual("tailscale0"))
+        self.assertTrue(linux_is_virtual("kotawg0"))
+
+        self.assertTrue(linux_is_ext_vpn("amn0", own_tun_name="kotawg0"))
+        self.assertTrue(linux_is_ext_vpn("awg0", own_tun_name="kotawg0"))
+        self.assertTrue(linux_is_ext_vpn("wg0", own_tun_name="kotawg0"))
+        self.assertTrue(linux_is_ext_vpn("tun0", own_tun_name="kotawg0"))
+        self.assertFalse(linux_is_ext_vpn("kotawg0", own_tun_name="kotawg0"))
+        self.assertFalse(linux_is_ext_vpn("tailscale0", own_tun_name="kotawg0"))
+        self.assertFalse(linux_is_ext_vpn("docker0", own_tun_name="kotawg0"))
+        self.assertFalse(linux_is_ext_vpn("enp3s0", own_tun_name="kotawg0"))
+
+        # Route guard sanitization
+        self.assertEqual(linux_sanitize_iface("enp3s0"), "enp3s0")
+        self.assertEqual(linux_sanitize_iface("amn0"), "amn0")
+        self.assertEqual(linux_sanitize_iface("eth0; rm -rf /"), "")
+        self.assertEqual(
+            linux_sanitize_cidrs(["185.10.20.30/32", "bad;cmd", "10.0.0.1"]),
+            ["185.10.20.30/32", "10.0.0.1/32"],
+        )
+
+        # Linux updater URL guard
+        for bad_url in ("http://github.com/a", "https://127.0.0.1/a", "https://localhost/a"):
+            with self.assertRaises(ValueError):
+                linux_validate_url(bad_url)
+        self.assertEqual(
+            linux_validate_url("https://github.com/MetaCubeX/mihomo/releases/latest"),
+            "https://github.com/MetaCubeX/mihomo/releases/latest",
+        )
+
+        # Linux RuleType labels
+        with mock.patch.object(sys, "platform", "linux"):
+            self.assertIn("процесс", RuleType.PROCESS_NAME.label_ru)
+            self.assertIn("process", RuleType.PROCESS_NAME.label_en)
 
 
 if __name__ == "__main__":

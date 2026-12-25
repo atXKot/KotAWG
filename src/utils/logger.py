@@ -1,9 +1,11 @@
-"""Platform dispatcher for utils.logger (Windows & macOS)."""
+"""Platform dispatcher for utils.logger (Windows, macOS & Linux)."""
 
 import sys
 
 if sys.platform == "darwin":
     from utils import logger_mac as _impl
+elif sys.platform.startswith("linux"):
+    from utils import logger_linux as _impl
 else:
     from utils import logger_win as _impl
 
