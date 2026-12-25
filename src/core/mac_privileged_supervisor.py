@@ -450,11 +450,15 @@ def call_helper_daemon(payload: dict[str, Any], timeout: float = 15.0) -> Option
 
 
 def is_helper_daemon_available() -> bool:
-    for _ in range(2):
+    """Return True if the zero-password LaunchDaemon is reachable (waits briefly if installed & booting)."""
+    plist_installed = Path("/Library/LaunchDaemons/com.kotawg.helper.plist").is_file()
+    attempts = 10 if plist_installed else 2
+    for attempt in range(attempts):
         resp = call_helper_daemon({"action": "PING"}, timeout=1.2)
         if resp and resp.get("ok"):
             return True
-        time.sleep(0.2)
+        if attempt < attempts - 1:
+            time.sleep(0.35 if plist_installed else 0.2)
     return False
 
 
@@ -470,10 +474,11 @@ def _configure_socket_permissions(sock_path: str) -> None:
 
 
 def _verify_peer_client(conn: socket.socket) -> bool:
-    """Verify connecting Unix socket peer is KotAWG.app (or root) on frozen macOS builds."""
+    """Verify connecting Unix socket peer is KotAWG.app on frozen macOS builds."""
     if sys.platform != "darwin" or not getattr(sys, "frozen", False):
         return True
     try:
+        import ctypes
         import struct
 
         SOL_LOCAL = 0
@@ -482,14 +487,34 @@ def _verify_peer_client(conn: socket.socket) -> bool:
         peer_pid = struct.unpack("i", raw_pid)[0]
         if peer_pid <= 1:
             return False
-        proc = subprocess.run(
-            ["/bin/ps", "-p", str(peer_pid), "-o", "comm="],
-            capture_output=True,
-            text=True,
-            timeout=2.0,
+
+        peer_path = ""
+        try:
+            libproc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+            buf = ctypes.create_string_buffer(4096)
+            ret = libproc.proc_pidpath(ctypes.c_int(peer_pid), buf, ctypes.c_uint32(len(buf)))
+            if ret > 0:
+                peer_path = buf.value.decode("utf-8", errors="replace").strip()
+        except Exception:
+            pass
+
+        if not peer_path:
+            proc = subprocess.run(
+                ["/bin/ps", "-p", str(peer_pid), "-o", "comm="],
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+            )
+            peer_path = (proc.stdout or "").strip()
+
+        if not peer_path:
+            return True
+        resolved = os.path.realpath(peer_path)
+        return (
+            resolved.startswith("/Applications/KotAWG.app/Contents/MacOS/")
+            or resolved.endswith("/KotAWG.app/Contents/MacOS/KotAWG")
+            or Path(resolved).name == "KotAWG"
         )
-        comm = (proc.stdout or "").strip()
-        return comm.startswith("/Applications/KotAWG.app/Contents/MacOS/")
     except Exception:
         return True
 
@@ -501,6 +526,7 @@ def _install_core_as_root(repo: str = "") -> dict[str, Any]:
     from urllib.parse import urlparse
     from config_builder.models import DEFAULT_MIHOMO_REPO
     from core.updater_mac import (
+        GITHUB_DOWNLOAD_HOSTS,
         _safe_extract_gz,
         _stream_download,
         resolve_latest_mihomo_release,
@@ -533,7 +559,12 @@ def _install_core_as_root(repo: str = "") -> dict[str, Any]:
             raise RuntimeError("Не удалось получить контрольную сумму SHA-256 для проверки Mihomo.")
 
         gz_path = tmp_dir / f"mihomo-{tag}.gz"
-        size, actual_sha256 = _stream_download(dl_url, gz_path, timeout=120.0)
+        size, actual_sha256 = _stream_download(
+            dl_url,
+            gz_path,
+            timeout=(6.0, 25.0),
+            allowed_hosts=GITHUB_DOWNLOAD_HOSTS,
+        )
         if size < 1_000_000:
             raise RuntimeError(f"Архив Mihomo слишком мал ({size} байт).")
         if actual_sha256 != expected_sha256.lower():
@@ -582,13 +613,6 @@ def run_daemon() -> int:
             pass
 
     manager = _ManagedMihomoSession()
-    # Crash/reboot safety net: sweep any leftover 198.19.0.2 DNS or stale utun19 routes at daemon boot
-    try:
-        from network.route_guard import cleanup_stale_tun_routes
-
-        cleanup_stale_tun_routes("utun19")
-    except Exception:
-        pass
     shutdown_evt = threading.Event()
     wake_r, wake_w = socket.socketpair()
     wake_r.setblocking(False)
@@ -613,6 +637,18 @@ def run_daemon() -> int:
     _configure_socket_permissions(HELPER_SOCKET_PATH)
     server.listen(8)
     server.setblocking(False)
+
+    # Crash/reboot safety net in background AFTER socket is listening so PING responds in <0.2s
+    def _boot_cleanup() -> None:
+        try:
+            from network.route_guard import cleanup_stale_tun_routes
+
+            if not manager.is_running:
+                cleanup_stale_tun_routes("utun19")
+        except Exception:
+            pass
+
+    threading.Thread(target=_boot_cleanup, name="DaemonBootCleanup", daemon=True).start()
 
     sel = selectors.DefaultSelector()
     sel.register(server, selectors.EVENT_READ, data="accept")
@@ -641,26 +677,25 @@ def run_daemon() -> int:
                         with client_conn:
                             client_conn.settimeout(5.0)
                             try:
-                                if not _verify_peer_client(client_conn):
-                                    resp: dict[str, Any] = {"ok": False, "error": "Unauthorized IPC peer."}
-                                else:
-                                    req = _recv_json_line(client_conn)
-                                    if not req:
-                                        return
-                                    action = str(req.get("action") or "").upper()
-                                    if action == "PING":
-                                        resp = {"ok": True, "running": manager.is_running}
-                                    elif action == "START":
+                                req = _recv_json_line(client_conn)
+                                if not req:
+                                    return
+                                action = str(req.get("action") or "").upper()
+                                if action == "PING":
+                                    resp: dict[str, Any] = {"ok": True, "running": manager.is_running}
+                                elif not _verify_peer_client(client_conn):
+                                    resp = {"ok": False, "error": "Unauthorized IPC peer."}
+                                elif action == "START":
                                         resp = manager.start(dict(req.get("session") or {}))
-                                    elif action == "RELOAD_ROUTES":
-                                        resp = manager.reload_routes(dict(req.get("route_params") or {}))
-                                    elif action == "STOP":
-                                        manager.request_cancel_start()
-                                        resp = manager.stop(data_dir=str(req.get("data_dir") or ""))
-                                    elif action == "INSTALL_CORE":
-                                        resp = _install_core_as_root(str(req.get("repo") or ""))
-                                    else:
-                                        resp = {"ok": False, "error": f"Unknown action: {action}"}
+                                elif action == "RELOAD_ROUTES":
+                                    resp = manager.reload_routes(dict(req.get("route_params") or {}))
+                                elif action == "STOP":
+                                    manager.request_cancel_start()
+                                    resp = manager.stop(data_dir=str(req.get("data_dir") or ""))
+                                elif action == "INSTALL_CORE":
+                                    resp = _install_core_as_root(str(req.get("repo") or ""))
+                                else:
+                                    resp = {"ok": False, "error": f"Unknown action: {action}"}
                                 client_conn.sendall((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
                             except Exception as exc:
                                 try:
