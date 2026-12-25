@@ -387,12 +387,68 @@ def apply_intercept_metrics(
     else:
         remove_nrpt_dns_shield(clean_tun_dns)
 
+    # Ensure Linux routes ALL internet & Fake-IP traffic through kotawg0 (table 2022)
+    # even when AmneziaVPN installs 0.0.0.0/1 & 128.0.0.0/1 in `table main`!
+    # Mihomo's auto-route inserts `9001: not from all dport 53 lookup main suppress_prefixlength 0`,
+    # which does NOT suppress /1 routes — short-circuiting non-DNS traffic straight to `amn0`
+    # while Fake-IP 198.19.0.0/16 gets blackholed!
+    added_ip_rules: list[list[str]] = []
+    if use_split_slash1 and clean_vpn:
+        # 1. Bypass table 2022 for LAN subnets, VPN server /32 endpoints, and VPN DNS prefixes
+        bypass_to_main = [
+            "127.0.0.0/8",
+            "10.0.0.0/8",
+            "172.16.0.0/12",
+            "192.168.0.0/16",
+            "169.254.0.0/16",
+            "224.0.0.0/4",
+            *_sanitize_ipv4_cidrs(existing_backup.get("added_phys_endpoints") if isinstance(existing_backup.get("added_phys_endpoints"), list) else [], only_slash32=True),
+            *_sanitize_ipv4_cidrs(_collect_vpn_dns_prefixes(external_vpn_dns)),
+        ]
+        # Deduplicate while preserving order
+        seen_bp: set[str] = set()
+        for cidr in bypass_to_main:
+            if cidr in seen_bp:
+                continue
+            seen_bp.add(cidr)
+            rule_args = ["-4", "rule", "add", "pref", "8995", "to", cidr, "lookup", "main"]
+            _run_root_cmd([_ip_bin(), *rule_args], timeout=3.0)
+            added_ip_rules.append(rule_args)
+
+        # 2. Ensure Fake-IP range (198.19.0.0/16) ALWAYS enters kotawg0 (table 2022)
+        fakeip_rule = ["-4", "rule", "add", "pref", "8994", "to", "198.19.0.0/16", "lookup", "2022"]
+        _run_root_cmd([_ip_bin(), *fakeip_rule], timeout=3.0)
+        added_ip_rules.append(fakeip_rule)
+
+        # 3. Remove Mihomo's `suppress_prefixlength 0` rule so AmneziaVPN's /1 routes in `main`
+        # never bypass kotawg0 (table 2022).
+        rules_ok, rules_out = _run_root_cmd([_ip_bin(), "-4", "rule", "show"], timeout=3.0)
+        if rules_ok:
+            for ln in rules_out.splitlines():
+                if "suppress_prefixlength 0" in ln and "lookup main" in ln:
+                    m_pref = re.match(r"^\s*(\d+):", ln)
+                    if m_pref:
+                        pref = m_pref.group(1)
+                        _run_root_cmd([_ip_bin(), "-4", "rule", "del", "pref", pref, "suppress_prefixlength", "0"], timeout=3.0)
+
+    # Also persist previously added rules so rapid hot-reloads never leak them
+    prev_rules = existing_backup.get("added_ip_rules") if isinstance(existing_backup.get("added_ip_rules"), list) else []
+    merged_rules: list[list[str]] = []
+    seen_rules: set[tuple[str, ...]] = set()
+    for r in (*prev_rules, *added_ip_rules):
+        if isinstance(r, list):
+            rt = tuple(str(x) for x in r)
+            if rt not in seen_rules:
+                seen_rules.add(rt)
+                merged_rules.append(list(rt))
+
     existing_backup["external_vpn_name"] = clean_vpn
     existing_backup["physical_adapter_name"] = clean_phys
     existing_backup["physical_gateway"] = clean_gw
     existing_backup["tun_name"] = clean_tun
     existing_backup["tun_dns_ip"] = clean_tun_dns
     existing_backup["dns_shield_active"] = dns_shield_applied
+    existing_backup["added_ip_rules"] = merged_rules
     try:
         _save_backup_atomic(bf, existing_backup)
     except Exception as exc:
@@ -429,6 +485,20 @@ def restore_intercept_metrics(
         return True, ""
 
     remove_nrpt_dns_shield(str(data.get("tun_dns_ip") or SHIELD_HIJACK_DNS))
+
+    # Remove KotAWG-added ip rules (pref 8994 / 8995)
+    added_rules = data.get("added_ip_rules")
+    if isinstance(added_rules, list):
+        for r_args in added_rules:
+            if isinstance(r_args, list) and "add" in r_args:
+                del_args = ["del" if tok == "add" else str(tok) for tok in r_args]
+                _run_root_cmd([_ip_bin(), *del_args], timeout=3.0)
+    else:
+        for pref in ("8994", "8995"):
+            while True:
+                ok_d, _ = _run_root_cmd([_ip_bin(), "-4", "rule", "del", "pref", pref], timeout=2.5)
+                if not ok_d:
+                    break
 
     # Remove KotAWG-added /32 physical endpoint routes
     clean_phys = _sanitize_iface(str(data.get("physical_adapter_name") or fallback_phys_name or ""))
