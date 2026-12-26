@@ -92,13 +92,18 @@ def _pick_free_loopback_port(preferred: int, fallback_start: int, check_udp: boo
 class GatewayEngine:
     """Manages mihomo.exe, external VPN interception (AmneziaVPN), TUN metrics, rollback, and safe shutdown."""
 
-    def __init__(self, log_callback: Optional[Callable[[str, str], None]] = None) -> None:
+    def __init__(
+        self,
+        log_callback: Optional[Callable[[str, str], None]] = None,
+        crash_callback: Optional[Callable[[str], None]] = None,
+    ) -> None:
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
         self._process: Optional[subprocess.Popen[str]] = None
         self._job_object: Optional[ProcessJobObject] = None
         self._state = GatewayState.STOPPED
         self._log_cb = log_callback
+        self._crash_cb = crash_callback
 
         self.api_secret: str = secrets.token_hex(16)
         self.active_api_port: int = 9090
@@ -576,6 +581,32 @@ class GatewayEngine:
                         self._emit_log("ERROR", f"[mihomo] {cleaned}")
         except Exception:
             pass
+        finally:
+            try:
+                proc.stdout.close()
+            except Exception:
+                pass
+        if self._state == GatewayState.RUNNING and not self._stop_event.is_set() and self._process is proc:
+            rc = proc.poll()
+            threading.Thread(
+                target=self._handle_unexpected_exit,
+                args=(rc,),
+                name="MihomoCrashRecovery",
+                daemon=True,
+            ).start()
+
+    def _handle_unexpected_exit(self, rc: Optional[int]) -> None:
+        msg = f"Ядро Mihomo неожиданно завершилось (код {rc}). Выполнен автоматический откат маршрутов и DNS."
+        self._emit_log("ERROR", msg)
+        try:
+            self.stop()
+        except Exception:
+            pass
+        if self._crash_cb:
+            try:
+                self._crash_cb(msg)
+            except Exception:
+                pass
 
     def hot_reload(self, app_config: AppConfig) -> tuple[bool, str]:
         """Regenerate runtime_config.yaml and hot-reload Mihomo safely (aborts if stop was requested)."""
@@ -698,7 +729,7 @@ class GatewayEngine:
                         try:
                             if (p.info.get("name") or "").lower() == "mihomo.exe":
                                 cmd_str = " ".join(p.info.get("cmdline") or ()).lower()
-                                if cfg_marker in cmd_str or "kotawg" in cmd_str:
+                                if cfg_marker in cmd_str or ("runtime_config.yaml" in cmd_str and "kotawg" in cmd_str):
                                     p.kill()
                         except Exception:
                             continue

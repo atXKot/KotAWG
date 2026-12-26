@@ -7,6 +7,7 @@ import re
 import socket
 from dataclasses import dataclass
 from typing import Optional
+from urllib.parse import urlparse
 
 from config_builder.generator import (
     DIRECT_PHYSICAL_PROXY_NAME,
@@ -114,11 +115,20 @@ def test_route(
         or (cleaned.startswith("/") and "://" not in cleaned)
     )
     query_core = cleaned
-    if not is_path_or_app and "://" not in cleaned and not cleaned.startswith("[") and cleaned.count(":") == 1:
-        host_part, port_part = cleaned.rsplit(":", 1)
-        if port_part.isdigit():
-            explicit_port = int(port_part)
-            query_core = host_part.strip()
+    if not is_path_or_app:
+        if "://" in cleaned:
+            parsed_url = urlparse(cleaned)
+            if parsed_url.hostname:
+                try:
+                    explicit_port = parsed_url.port
+                except ValueError:
+                    explicit_port = None
+                query_core = parsed_url.hostname.strip()
+        elif not cleaned.startswith("[") and cleaned.count(":") == 1:
+            host_part, port_part = cleaned.rsplit(":", 1)
+            if port_part.isdigit():
+                explicit_port = int(port_part)
+                query_core = host_part.strip()
 
     # Detect bare macOS/Unix process name (no dots, no scheme, not IP) OR known dotted macOS XPC process
     # (e.g. com.apple.WebKit.Networking) matching an active PROCESS-NAME rule.
@@ -316,6 +326,13 @@ def test_route(
             if cat == "anthropic" and (
                 _domain_matches_suffix(normalized, "anthropic.com")
                 or _domain_matches_suffix(normalized, "claude.ai")
+            ):
+                return _build_result(rtarget, rule_str, rtype)
+            if cat == "category-ru" and (
+                normalized.endswith(".ru")
+                or normalized.endswith(".su")
+                or normalized.endswith(".xn--p1ai")
+                or normalized.endswith(".рф")
             ):
                 return _build_result(rtarget, rule_str, rtype)
 

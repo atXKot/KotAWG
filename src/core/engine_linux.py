@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+import ipaddress
 import logging
 import os
 import re
@@ -52,6 +53,7 @@ from utils.logger import (
     get_project_root,
 )
 from utils.privileges import is_admin
+from version import APP_VERSION
 
 logger = logging.getLogger("netgate.engine")
 
@@ -92,17 +94,22 @@ def _pick_free_loopback_port(preferred: int, fallback_start: int, check_udp: boo
 class GatewayEngine:
     """Manages Mihomo (linux amd64), external VPN interception, Linux TUN routing, DNS shield & safe shutdown."""
 
-    def __init__(self, log_callback: Optional[Callable[[str, str], None]] = None) -> None:
+    def __init__(
+        self,
+        log_callback: Optional[Callable[[str, str], None]] = None,
+        crash_callback: Optional[Callable[[str], None]] = None,
+    ) -> None:
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
         self._process: Optional[subprocess.Popen[str]] = None
         self._job_object: Optional[ProcessJobObject] = None
         self._state = GatewayState.STOPPED
         self._log_cb = log_callback
+        self._crash_cb = crash_callback
 
         self._using_daemon: bool = False
         self._supervisor_dir: Path = get_app_data_dir() / "mihomo_home" / "supervisor"
-        self._log_tail_stop = threading.Event()
+        self._log_tail_stop: Optional[threading.Event] = None
 
         self.api_secret: str = secrets.token_hex(16)
         self.active_api_port: int = 9090
@@ -291,6 +298,8 @@ class GatewayEngine:
             if ext_vpn is not None:
                 cache_key = (ext_vpn.name, ext_vpn.ipv4)
                 if ext_vpn.dns_servers:
+                    if len(self._cached_ext_vpn_dns) >= 16:
+                        self._cached_ext_vpn_dns.clear()
                     self._cached_ext_vpn_dns[cache_key] = list(ext_vpn.dns_servers)
                 elif cache_key in self._cached_ext_vpn_dns:
                     ext_vpn.dns_servers = list(self._cached_ext_vpn_dns[cache_key])
@@ -329,6 +338,16 @@ class GatewayEngine:
             mixed_port_override=self.active_mixed_port,
         )
 
+    @staticmethod
+    def _derive_fake_ip_cidr(fake_ip_range: str) -> str:
+        try:
+            net = ipaddress.ip_network((fake_ip_range or "").strip(), strict=False)
+            if net.version == 4:
+                return str(net)
+        except ValueError:
+            pass
+        return "198.19.0.0/16"
+
     def _route_params_dict(self, app_config: AppConfig) -> dict[str, Any]:
         return {
             "external_vpn_name": self.active_external_vpn.name if self.active_external_vpn else "",
@@ -341,13 +360,14 @@ class GatewayEngine:
             "smhnr_dns_shield": bool(app_config.smhnr_dns_shield),
             "enforce_strong_host": bool(app_config.enforce_strong_host),
             "tun_dns_ip": _derive_tun_dns_ip(app_config.fake_ip_range),
+            "fake_ip_cidr": self._derive_fake_ip_cidr(app_config.fake_ip_range),
         }
 
-    def _tail_supervisor_log(self, log_path: Path) -> None:
+    def _tail_supervisor_log(self, log_path: Path, stop_evt: threading.Event) -> None:
         fp = None
         last_ino = -1
         try:
-            while not self._log_tail_stop.wait(1.2):
+            while not stop_evt.wait(1.2):
                 try:
                     st = log_path.stat()
                 except OSError:
@@ -376,6 +396,49 @@ class GatewayEngine:
                     fp.close()
                 except OSError:
                     pass
+
+    def _drain_process_output(self, proc: subprocess.Popen[str], buffer: list[str]) -> None:
+        """Continuously drain Mihomo stdout pipe to prevent 64 KB pipe buffer deadlock and detect crashes."""
+        if proc.stdout is None:
+            return
+        try:
+            for line in proc.stdout:
+                cleaned = line.strip()
+                if cleaned:
+                    buffer.append(cleaned)
+                    if len(buffer) > 50:
+                        buffer.pop(0)
+                    low = cleaned.lower()
+                    if "level=error" in low or "level=fatal" in low or ("fatal" in low and "level=warning" not in low):
+                        self._emit_log("ERROR", f"[mihomo] {cleaned}")
+        except Exception:
+            pass
+        finally:
+            try:
+                proc.stdout.close()
+            except Exception:
+                pass
+        if self._state == GatewayState.RUNNING and not self._stop_event.is_set() and self._process is proc:
+            rc = proc.poll()
+            threading.Thread(
+                target=self._handle_unexpected_exit,
+                args=(rc,),
+                name="MihomoCrashRecovery",
+                daemon=True,
+            ).start()
+
+    def _handle_unexpected_exit(self, rc: Optional[int]) -> None:
+        msg = f"Ядро Mihomo неожиданно завершилось (код {rc}). Выполнен автоматический откат маршрутов и DNS."
+        self._emit_log("ERROR", msg)
+        try:
+            self.stop()
+        except Exception:
+            pass
+        if self._crash_cb:
+            try:
+                self._crash_cb(msg)
+            except Exception:
+                pass
 
     def start(self, app_config: AppConfig) -> tuple[bool, str]:
         with self._lock:
@@ -419,7 +482,7 @@ class GatewayEngine:
                     if not is_helper_daemon_available():
                         raise RuntimeError(
                             "Служба kotawg-helper.service не запущена. "
-                            "Установите KotAWG через .run установщик (sudo ./KotAWG_1.04_Linux_x64.run) "
+                            f"Установите KotAWG через .run установщик (sudo ./KotAWG_{APP_VERSION}_Linux_x64.run) "
                             "или запустите приложение от root."
                         )
 
@@ -449,8 +512,11 @@ class GatewayEngine:
                         raise RuntimeError(str((resp or {}).get("error") or "Служба kotawg-helper не ответила."))
                     if resp.get("route_msg"):
                         self._emit_log("INFO" if resp.get("route_ok", True) else "WARNING", str(resp["route_msg"]))
-                    self._log_tail_stop.clear()
-                    threading.Thread(target=self._tail_supervisor_log, args=(mihomo_log_path,), daemon=True).start()
+                    if self._log_tail_stop is not None:
+                        self._log_tail_stop.set()
+                    tail_evt = threading.Event()
+                    self._log_tail_stop = tail_evt
+                    threading.Thread(target=self._tail_supervisor_log, args=(mihomo_log_path, tail_evt), daemon=True).start()
                 else:
                     if is_tun_adapter_present(TUN_DEVICE_NAME):
                         cleanup_stale_tun_routes(TUN_DEVICE_NAME)
@@ -479,6 +545,14 @@ class GatewayEngine:
                     self._process = proc
                     self._job_object.assign_process(proc.pid)
 
+                    startup_output: list[str] = []
+                    threading.Thread(
+                        target=self._drain_process_output,
+                        args=(proc, startup_output),
+                        name="MihomoStdoutDrain",
+                        daemon=True,
+                    ).start()
+
                     deadline = time.monotonic() + 8.0
                     api_ready = False
                     while time.monotonic() < deadline:
@@ -491,7 +565,8 @@ class GatewayEngine:
                             break
                         time.sleep(0.2)
                     if not api_ready:
-                        raise RuntimeError(f"Ядро Mihomo не смогло запуститься (код выхода {proc.poll()}).")
+                        tail = " | ".join(startup_output[-5:]) if startup_output else f"код выхода {proc.poll()}"
+                        raise RuntimeError(f"Ядро Mihomo не смогло запуститься ({tail}).")
                     if not wait_for_tun_creation(TUN_DEVICE_NAME, timeout_sec=5.0, cancel_event=self._stop_event):
                         raise RuntimeError(f"Виртуальный интерфейс {TUN_DEVICE_NAME} не создался.")
                     ok_m, msg_m = apply_intercept_metrics(
@@ -506,6 +581,7 @@ class GatewayEngine:
                         smhnr_dns_shield=rp["smhnr_dns_shield"],
                         enforce_strong_host=rp["enforce_strong_host"],
                         tun_dns_ip=rp["tun_dns_ip"],
+                        fake_ip_cidr=rp["fake_ip_cidr"],
                     )
                     if msg_m:
                         self._emit_log("INFO" if ok_m else "WARNING", msg_m)
@@ -579,6 +655,7 @@ class GatewayEngine:
                     smhnr_dns_shield=rp["smhnr_dns_shield"],
                     enforce_strong_host=rp["enforce_strong_host"],
                     tun_dns_ip=rp["tun_dns_ip"],
+                    fake_ip_cidr=rp["fake_ip_cidr"],
                 )
                 self.api_client.close_all_connections()
                 flush_linux_dns_cache()
@@ -587,6 +664,14 @@ class GatewayEngine:
 
     def stop(self) -> tuple[bool, str]:
         self._stop_event.set()
+        # Out-of-band cancel: unblock an in-flight 20s daemon START before acquiring self._lock!
+        if self._using_daemon and self._state == GatewayState.STARTING:
+            try:
+                from core.linux_privileged_supervisor import call_helper_daemon
+
+                call_helper_daemon({"action": "STOP", "data_dir": str(get_app_data_dir())}, timeout=3.0)
+            except Exception:
+                pass
         with self._lock:
             if (
                 self._state == GatewayState.STOPPED
@@ -600,7 +685,9 @@ class GatewayEngine:
             if self._using_daemon:
                 from core.linux_privileged_supervisor import call_helper_daemon
 
-                self._log_tail_stop.set()
+                if self._log_tail_stop is not None:
+                    self._log_tail_stop.set()
+                    self._log_tail_stop = None
                 try:
                     self.api_client.close_all_connections(timeout=0.35)
                 except Exception:

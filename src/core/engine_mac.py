@@ -94,13 +94,18 @@ def _pick_free_loopback_port(preferred: int, fallback_start: int, check_udp: boo
 class GatewayEngine:
     """Manages Mihomo (darwin arm64), external VPN interception, macOS utun routing, DNS shield & safe shutdown."""
 
-    def __init__(self, log_callback: Optional[Callable[[str, str], None]] = None) -> None:
+    def __init__(
+        self,
+        log_callback: Optional[Callable[[str, str], None]] = None,
+        crash_callback: Optional[Callable[[str], None]] = None,
+    ) -> None:
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
         self._process: Optional[subprocess.Popen[str]] = None
         self._job_object: Optional[ProcessJobObject] = None
         self._state = GatewayState.STOPPED
         self._log_cb = log_callback
+        self._crash_cb = crash_callback
 
         self._using_daemon: bool = False
         self._using_supervisor: bool = False
@@ -306,6 +311,8 @@ class GatewayEngine:
             if ext_vpn is not None:
                 cache_key = (ext_vpn.name, ext_vpn.ipv4)
                 if ext_vpn.dns_servers:
+                    if len(self._cached_ext_vpn_dns) >= 16:
+                        self._cached_ext_vpn_dns.pop(next(iter(self._cached_ext_vpn_dns)))
                     self._cached_ext_vpn_dns[cache_key] = list(ext_vpn.dns_servers)
                 elif cache_key in self._cached_ext_vpn_dns:
                     ext_vpn.dns_servers = list(self._cached_ext_vpn_dns[cache_key])
@@ -383,12 +390,12 @@ class GatewayEngine:
             parts = [sys.executable, main_py, "--kotawg-supervisor", str(session_dir)]
         return " ".join(shlex.quote(p) for p in parts) + " >/dev/null 2>&1 &"
 
-    def _tail_supervisor_log(self, log_path: Path) -> None:
+    def _tail_supervisor_log(self, log_path: Path, stop_evt: threading.Event) -> None:
         """Low-overhead log tail keeping a single open descriptor and checking file growth before reading."""
         fp = None
         last_ino = -1
         try:
-            while not self._log_tail_stop.wait(1.2):
+            while not stop_evt.wait(1.2):
                 try:
                     st = log_path.stat()
                 except FileNotFoundError:
@@ -535,10 +542,12 @@ class GatewayEngine:
                         route_msg = str(resp.get("route_msg") or "")
                         if route_msg:
                             self._emit_log("INFO" if resp.get("route_ok", True) else "WARNING", route_msg)
-                        self._log_tail_stop.clear()
+                        self._log_tail_stop.set()
+                        tail_evt = threading.Event()
+                        self._log_tail_stop = tail_evt
                         threading.Thread(
                             target=self._tail_supervisor_log,
-                            args=(mihomo_log_path,),
+                            args=(mihomo_log_path, tail_evt),
                             daemon=True,
                         ).start()
                     else:
@@ -586,10 +595,12 @@ class GatewayEngine:
                         if route_msg:
                             self._emit_log("INFO" if last_status.get("route_ok", True) else "WARNING", route_msg)
 
-                        self._log_tail_stop.clear()
+                        self._log_tail_stop.set()
+                        tail_evt = threading.Event()
+                        self._log_tail_stop = tail_evt
                         threading.Thread(
                             target=self._tail_supervisor_log,
-                            args=(mihomo_log_path,),
+                            args=(mihomo_log_path, tail_evt),
                             daemon=True,
                         ).start()
 
@@ -744,6 +755,54 @@ class GatewayEngine:
                         self._emit_log("ERROR", f"[mihomo] {cleaned}")
         except Exception:
             pass
+        finally:
+            try:
+                proc.stdout.close()
+            except Exception:
+                pass
+        self._handle_unexpected_exit(proc)
+
+    def _handle_unexpected_exit(self, proc: subprocess.Popen[str]) -> None:
+        """Detect unexpected mihomo crash while RUNNING and rollback routes/DNS immediately."""
+        if self._stop_event.is_set():
+            return
+        rc = proc.poll()
+        if rc is None:
+            try:
+                rc = proc.wait(timeout=1.0)
+            except Exception:
+                return
+        with self._lock:
+            if self._stop_event.is_set() or self._process is not proc or self._state != GatewayState.RUNNING:
+                return
+            self._state = GatewayState.ERROR
+            self._process = None
+            self._release_job()
+            msg = f"Ядро Mihomo неожиданно завершилось (код выхода {rc}). Выполняется откат маршрутов и DNS..."
+            self.last_error = msg
+            self._emit_log("ERROR", msg)
+            try:
+                remove_nrpt_dns_shield()
+            except Exception:
+                pass
+            try:
+                fb_vpn = self.active_external_vpn.name if self.active_external_vpn else ""
+                fb_phys = self.active_adapter.name if self.active_adapter else ""
+                fb_gw = self.active_adapter.gateway if self.active_adapter else ""
+                ok_r, msg_r = restore_intercept_metrics(
+                    fallback_vpn_name=fb_vpn,
+                    fallback_phys_name=fb_phys,
+                    fallback_phys_gateway=fb_gw,
+                )
+                if msg_r:
+                    self._emit_log("INFO" if ok_r else "WARNING", msg_r)
+            except Exception as exc:
+                self._emit_log("WARNING", f"Ошибка отката маршрутов после сбоя Mihomo: {exc}")
+        if self._crash_cb:
+            try:
+                self._crash_cb(msg)
+            except Exception:
+                pass
 
     def hot_reload(self, app_config: AppConfig) -> tuple[bool, str]:
         """Regenerate runtime_config.yaml and hot-reload Mihomo safely without re-prompting for admin."""
@@ -841,6 +900,19 @@ class GatewayEngine:
     def stop(self) -> tuple[bool, str]:
         """Gracefully tear down utun, terminate Mihomo, and restore macOS routes & DNS."""
         self._stop_event.set()
+        if self._state == GatewayState.STARTING:
+            if self._using_daemon:
+                try:
+                    from core.mac_privileged_supervisor import call_helper_daemon
+
+                    call_helper_daemon({"action": "STOP", "data_dir": str(get_app_data_dir())}, timeout=3.0)
+                except Exception:
+                    pass
+            elif self._using_supervisor:
+                try:
+                    self._send_supervisor_cmd("STOP")
+                except Exception:
+                    pass
         with self._lock:
             if (
                 self._state == GatewayState.STOPPED
@@ -894,6 +966,10 @@ class GatewayEngine:
                         break
                     time.sleep(0.15)
                 self._using_supervisor = False
+                try:
+                    (self._supervisor_dir / "session.json").unlink(missing_ok=True)
+                except OSError:
+                    pass
                 self._state = GatewayState.STOPPED
                 if stopped_ok:
                     self._emit_log("INFO", "Шлюз остановлен. Сетевые маршруты и DNS macOS восстановлены.")

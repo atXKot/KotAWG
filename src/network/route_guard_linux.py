@@ -173,6 +173,34 @@ def _collect_vpn_dns_prefixes(external_vpn_dns: Optional[list[str]]) -> list[str
     return prefixes
 
 
+def _write_file_atomic(path: Path, text: str, mode: int = 0o644) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(tmp), flags, mode)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fp:
+            fp.write(text)
+            fp.flush()
+            os.fsync(fp.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _is_valid_kotawg_ip_rule(r_args: object) -> bool:
+    if not isinstance(r_args, list) or len(r_args) != 9:
+        return False
+    toks = [str(x) for x in r_args]
+    if toks[0:4] != ["-4", "rule", "add", "pref"]:
+        return False
+    if toks[4] not in ("8994", "8995"):
+        return False
+    if toks[5] != "to" or toks[7] != "lookup" or toks[8] not in ("main", "2022"):
+        return False
+    return bool(_sanitize_ipv4_cidrs([toks[6]]))
+
+
 def _save_backup_atomic(bf: Path, data: dict[str, object]) -> None:
     tmp_bf = bf.with_name(f"{bf.name}.{os.getpid()}.tmp")
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
@@ -211,7 +239,7 @@ def remove_nrpt_dns_shield(shield_ip: str = SHIELD_HIJACK_DNS) -> bool:
     resolv_path = Path("/etc/resolv.conf")
     if isinstance(orig_resolv, str) and orig_resolv and not resolv_path.is_symlink():
         try:
-            resolv_path.write_text(orig_resolv, encoding="utf-8")
+            _write_file_atomic(resolv_path, orig_resolv, mode=0o644)
         except OSError as exc:
             logger.warning("Could not restore /etc/resolv.conf: %s", exc)
 
@@ -318,8 +346,9 @@ def pre_apply_vpn_routes(
     existing_backup["rp_filter_backup"] = rp_backup
     try:
         _save_backup_atomic(bf, existing_backup)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.error("Could not write Linux pre-apply route backup: %s", exc)
+        return False, f"Не удалось сохранить бэкап маршрутов Linux: {exc}"
     return True, "PRE_OK"
 
 
@@ -335,6 +364,7 @@ def apply_intercept_metrics(
     smhnr_dns_shield: bool = True,
     enforce_strong_host: bool = True,
     tun_dns_ip: str = SHIELD_HIJACK_DNS,
+    fake_ip_cidr: str = "198.19.0.0/16",
 ) -> tuple[bool, str]:
     """Configure Linux DNS shield (systemd-resolved or /etc/resolv.conf) and split-tunneling routes."""
     if not sys.platform.startswith("linux") or (hasattr(os, "geteuid") and os.geteuid() != 0):
@@ -345,6 +375,8 @@ def apply_intercept_metrics(
     clean_tun = _sanitize_iface(tun_name) or "kotawg0"
     clean_gw = _sanitize_ipv4_addr(physical_gateway)
     clean_tun_dns = _sanitize_ipv4_addr(tun_dns_ip, default=SHIELD_HIJACK_DNS)
+    clean_fake_ip_list = _sanitize_ipv4_cidrs([fake_ip_cidr])
+    clean_fake_ip_cidr = clean_fake_ip_list[0] if clean_fake_ip_list else "198.19.0.0/16"
 
     bf = _backup_file()
     existing_backup: dict[str, object] = {}
@@ -370,7 +402,14 @@ def apply_intercept_metrics(
                 logger.debug("resolvectl default-route returned non-zero (non-fatal)")
         else:
             resolv_path = Path("/etc/resolv.conf")
-            if not resolv_path.is_symlink():
+            if resolv_path.is_symlink():
+                dns_mode = "/etc/resolv.conf (symlink — не изменён)"
+                dns_shield_applied = False
+                logger.warning(
+                    "/etc/resolv.conf is a symlink without active systemd-resolved; "
+                    "KotAWG will not overwrite it to avoid breaking NetworkManager/openresolv."
+                )
+            else:
                 if "resolv_conf_backup" not in existing_backup and resolv_path.is_file():
                     try:
                         orig = resolv_path.read_text(encoding="utf-8", errors="replace")
@@ -379,7 +418,7 @@ def apply_intercept_metrics(
                     except OSError:
                         pass
                 try:
-                    resolv_path.write_text(f"# Managed by KotAWG\nnameserver {clean_tun_dns}\n", encoding="utf-8")
+                    _write_file_atomic(resolv_path, f"# Managed by KotAWG\nnameserver {clean_tun_dns}\n", mode=0o644)
                     dns_shield_applied = True
                     dns_mode = "/etc/resolv.conf"
                 except OSError as exc:
@@ -419,22 +458,26 @@ def apply_intercept_metrics(
                 _run_root_cmd([_ip_bin(), *rule_args], timeout=3.0)
             added_ip_rules.append(rule_args)
 
-        # 2. Ensure Fake-IP range (198.19.0.0/16) ALWAYS enters kotawg0 (table 2022)
-        fakeip_rule = ["-4", "rule", "add", "pref", "8994", "to", "198.19.0.0/16", "lookup", "2022"]
+        # 2. Ensure Fake-IP range ALWAYS enters kotawg0 (table 2022)
+        fakeip_rule = ["-4", "rule", "add", "pref", "8994", "to", clean_fake_ip_cidr, "lookup", "2022"]
         if tuple(fakeip_rule) not in already_installed:
             _run_root_cmd([_ip_bin(), *fakeip_rule], timeout=3.0)
         added_ip_rules.append(fakeip_rule)
 
-        # 3. Remove Mihomo's `suppress_prefixlength 0` rule so AmneziaVPN's /1 routes in `main`
-        # never bypass kotawg0 (table 2022).
+        # 3. Remove ONLY Mihomo's `suppress_prefixlength 0` rule (pref 9000..9010) so AmneziaVPN's /1
+        # routes in `main` never bypass kotawg0, while NEVER deleting wg-quick's pref 32764/32765 rule!
         rules_ok, rules_out = _run_root_cmd([_ip_bin(), "-4", "rule", "show"], timeout=3.0)
         if rules_ok:
             for ln in rules_out.splitlines():
                 if "suppress_prefixlength 0" in ln and "lookup main" in ln:
                     m_pref = re.match(r"^\s*(\d+):", ln)
                     if m_pref:
-                        pref = m_pref.group(1)
-                        _run_root_cmd([_ip_bin(), "-4", "rule", "del", "pref", pref, "suppress_prefixlength", "0"], timeout=3.0)
+                        pref_num = int(m_pref.group(1))
+                        if 9000 <= pref_num <= 9010:
+                            _run_root_cmd(
+                                [_ip_bin(), "-4", "rule", "del", "pref", str(pref_num), "suppress_prefixlength", "0"],
+                                timeout=3.0,
+                            )
 
     # Also persist previously added rules so rapid hot-reloads never leak them
     prev_rules = existing_backup.get("added_ip_rules") if isinstance(existing_backup.get("added_ip_rules"), list) else []
@@ -465,7 +508,8 @@ def apply_intercept_metrics(
         parts.append(f"перехват {clean_vpn}")
     if smhnr_dns_shield:
         parts.append(f"DNS-щит Linux ({dns_mode} → {clean_tun_dns}: {'активен' if dns_shield_applied else 'не применился'})")
-    return True, "Маршруты Linux и защита от DNS-утечек активны: " + ", ".join(parts) + "."
+    overall_ok = (not smhnr_dns_shield) or dns_shield_applied
+    return overall_ok, "Маршруты Linux и защита от DNS-утечек активны: " + ", ".join(parts) + "."
 
 
 def restore_intercept_metrics(
@@ -491,16 +535,18 @@ def restore_intercept_metrics(
 
     remove_nrpt_dns_shield(str(data.get("tun_dns_ip") or SHIELD_HIJACK_DNS))
 
-    # Remove KotAWG-added ip rules (pref 8994 / 8995)
+    # Remove KotAWG-added ip rules (pref 8994 / 8995) with strict allowlist validation
     added_rules = data.get("added_ip_rules")
+    valid_deleted = False
     if isinstance(added_rules, list):
         for r_args in added_rules:
-            if isinstance(r_args, list) and "add" in r_args:
+            if _is_valid_kotawg_ip_rule(r_args):
                 del_args = ["del" if tok == "add" else str(tok) for tok in r_args]
                 _run_root_cmd([_ip_bin(), *del_args], timeout=3.0)
-    else:
+                valid_deleted = True
+    if not valid_deleted:
         for pref in ("8994", "8995"):
-            while True:
+            for _ in range(64):
                 ok_d, _ = _run_root_cmd([_ip_bin(), "-4", "rule", "del", "pref", pref], timeout=2.5)
                 if not ok_d:
                     break
@@ -538,6 +584,12 @@ def restore_intercept_metrics(
 
     flush_linux_dns_cache()
     bf.unlink(missing_ok=True)
+    user_bf = get_app_data_dir() / "intercept_metric_backup.json"
+    if user_bf != bf:
+        try:
+            user_bf.unlink(missing_ok=True)
+        except OSError:
+            pass
     return True, "Маршруты Linux и системный DNS восстановлены."
 
 

@@ -108,18 +108,21 @@ if (-not $iscc) {
 }
 
 Write-Host "`n[Сборка] Компиляция установочника..." -ForegroundColor Green
-& $iscc "/DSourceDistDir=$distDir\KotAWG" (Join-Path $ProjectRoot "build\installer.iss")
+$appVersion = (& $venvPython -c "import version; print(version.APP_VERSION)").Trim()
+$appVersionQuad = (& $venvPython -c "import version; print(version.APP_VERSION_QUAD)").Trim()
+if (-not $appVersion) { $appVersion = "1.05" }
+if (-not $appVersionQuad) { $appVersionQuad = "1.0.5.0" }
+Write-Host "         Версия KotAWG из version.py: $appVersion ($appVersionQuad)" -ForegroundColor Cyan
+& $iscc "/DSourceDistDir=$distDir\KotAWG" "/DMyAppVersion=$appVersion" "/DMyAppVersionQuad=$appVersionQuad" (Join-Path $ProjectRoot "build\installer.iss")
 if ($LASTEXITCODE -ne 0) {
     throw "Ошибка компиляции Inno Setup!"
 }
 
-$setupItem = Get-ChildItem -Path (Join-Path $ProjectRoot "dist") -Filter "KotAWG*.exe" -ErrorAction SilentlyContinue |
-    Sort-Object LastWriteTime -Descending |
-    Select-Object -First 1
-if (-not $setupItem) {
-    throw "Установочник KotAWG*.exe не был создан в $(Join-Path $ProjectRoot 'dist')."
+$setupExe = Join-Path (Join-Path $ProjectRoot "dist") "KotAWG_${appVersion}_Windows_x64.exe"
+if (-not (Test-Path $setupExe)) {
+    throw "Установочник $setupExe не был создан."
 }
-$setupExe = $setupItem.FullName
+$setupItem = Get-Item $setupExe
 $setupAlias = Join-Path (Join-Path $ProjectRoot "dist") "KotAWG_Setup.exe"
 Copy-Item -Force $setupExe $setupAlias
 

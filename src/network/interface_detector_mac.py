@@ -457,7 +457,11 @@ def list_physical_adapters() -> list[NetworkAdapterInfo]:
 
 
 def list_external_vpn_adapters(own_tun_name: str = "utun19") -> list[NetworkAdapterInfo]:
-    """Return all currently UP external VPN client adapters (AmneziaVPN, WireGuard, Outline, etc.)."""
+    """Return all currently UP AmneziaVPN adapters (only when AmneziaVPN process is running)."""
+    from network.amnezia_guard import is_amnezia_process_running
+
+    if not is_amnezia_process_running():
+        return []
     vpns = [
         a
         for a in list_network_adapters(own_tun_name)
@@ -699,6 +703,9 @@ def compute_non_colliding_tun_routes(
         ipaddress.ip_network("10.0.0.0/8"),
         ipaddress.ip_network("100.64.0.0/10"),
         ipaddress.ip_network("127.0.0.0/8"),
+        ipaddress.ip_network("169.254.0.0/16"),
+        ipaddress.ip_network("172.16.0.0/12"),
+        ipaddress.ip_network("192.168.0.0/16"),
         ipaddress.ip_network("224.0.0.0/4"),
         ipaddress.ip_network("240.0.0.0/4"),
     )
@@ -715,12 +722,15 @@ def compute_non_colliding_tun_routes(
         if any(cur.subnet_of(sk) for sk in skip_nets):
             continue
         # Must split if cur equals an existing global route, is a supernet of an existing route,
-        # or overlaps a reserved skip_net (so we cleanly exclude 0/8 and 127/8!)
-        needs_split = any(
+        # or overlaps a reserved/RFC1918 skip_net (excluding 0/8, 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12, 192.168/16!)
+        needs_ex_split = any(
             cur == ex or (cur.prefixlen < ex.prefixlen and cur.supernet_of(ex))
             for ex in existing_nets
-        ) or any(cur.prefixlen < sk.prefixlen and cur.supernet_of(sk) for sk in skip_nets)
-        if needs_split and cur.prefixlen < 12:
+        )
+        needs_skip_split = any(
+            cur.prefixlen < sk.prefixlen and cur.supernet_of(sk) for sk in skip_nets
+        )
+        if (needs_skip_split and cur.prefixlen < 16) or (needs_ex_split and cur.prefixlen < 12):
             subs = list(cur.subnets(prefixlen_diff=1))
             work = subs + work
         else:

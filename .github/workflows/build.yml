@@ -38,8 +38,8 @@ jobs:
       - name: Upload Windows Installer Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: KotAWG_1.05_Windows_x64
-          path: "src/dist/KotAWG_1.05_Windows_x64.exe"
+          name: KotAWG_Windows_x64
+          path: "src/dist/KotAWG_*_Windows_x64.exe"
 
       - name: Upload Windows SHA-256
         uses: actions/upload-artifact@v4
@@ -74,7 +74,20 @@ jobs:
             EFFECTIVE_URL=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/MetaCubeX/mihomo/releases/latest)
             TAG="${EFFECTIVE_URL##*/tag/}"
             echo "Downloading Mihomo ${TAG} (darwin-arm64)..."
-            curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/${TAG}/mihomo-darwin-arm64-${TAG}.gz" -o /tmp/mihomo.gz
+            GZ_NAME="mihomo-darwin-arm64-${TAG}.gz"
+            curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/${TAG}/${GZ_NAME}" -o /tmp/mihomo.gz
+            curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/expanded_assets/${TAG}" -o /tmp/mihomo_assets.html
+            /tmp/kotawg_mac_venv/bin/python - "$TAG" "$GZ_NAME" /tmp/mihomo.gz /tmp/mihomo_assets.html <<'PYEOF'
+          import hashlib, pathlib, re, sys
+          tag, name, gz_p, html_p = sys.argv[1:5]
+          html = pathlib.Path(html_p).read_text(encoding="utf-8", errors="replace")
+          m = re.search(rf"/releases/download/{re.escape(tag)}/{re.escape(name)}(?:(?!</li>).)*?sha256:([a-fA-F0-9]{{64}})", html, re.S)
+          assert m, f"Missing SHA-256 digest for {name}"
+          expected = m.group(1).lower()
+          actual = hashlib.sha256(pathlib.Path(gz_p).read_bytes()).hexdigest().lower()
+          assert actual == expected, f"SHA-256 mismatch for {name}: expected {expected}, got {actual}"
+          print(f"Verified Mihomo SHA-256: {actual}")
+          PYEOF
             gunzip -c /tmp/mihomo.gz > assets/bin/mihomo
             chmod +x assets/bin/mihomo
             codesign --force --sign - assets/bin/mihomo 2>/dev/null || true
@@ -115,7 +128,7 @@ jobs:
       - name: Upload macOS Installer Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: KotAWG_1.05_macOS_arm64
+          name: KotAWG_macOS_arm64
           path: "src/dist/KotAWG_*.pkg"
 
       - name: Upload macOS SHA-256
@@ -158,7 +171,20 @@ jobs:
           EFFECTIVE_URL=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/MetaCubeX/mihomo/releases/latest)
           TAG="${EFFECTIVE_URL##*/tag/}"
           echo "Downloading Mihomo ${TAG} (linux-amd64)..."
-          curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/${TAG}/mihomo-linux-amd64-${TAG}.gz" -o /tmp/mihomo.gz
+          GZ_NAME="mihomo-linux-amd64-${TAG}.gz"
+          curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/${TAG}/${GZ_NAME}" -o /tmp/mihomo.gz
+          curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/expanded_assets/${TAG}" -o /tmp/mihomo_assets.html
+          /tmp/kotawg_linux_venv/bin/python - "$TAG" "$GZ_NAME" /tmp/mihomo.gz /tmp/mihomo_assets.html <<'PYEOF'
+          import hashlib, pathlib, re, sys
+          tag, name, gz_p, html_p = sys.argv[1:5]
+          html = pathlib.Path(html_p).read_text(encoding="utf-8", errors="replace")
+          m = re.search(rf"/releases/download/{re.escape(tag)}/{re.escape(name)}(?:(?!</li>).)*?sha256:([a-fA-F0-9]{{64}})", html, re.S)
+          assert m, f"Missing SHA-256 digest for {name}"
+          expected = m.group(1).lower()
+          actual = hashlib.sha256(pathlib.Path(gz_p).read_bytes()).hexdigest().lower()
+          assert actual == expected, f"SHA-256 mismatch for {name}: expected {expected}, got {actual}"
+          print(f"Verified Mihomo SHA-256: {actual}")
+          PYEOF
           gunzip -c /tmp/mihomo.gz > assets/bin/mihomo
           chmod +x assets/bin/mihomo
           echo "Bundled Mihomo version:"
@@ -214,7 +240,7 @@ jobs:
       - name: Upload Linux Installer Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: KotAWG_1.05_Linux_x64
+          name: KotAWG_Linux_x64
           path: "src/dist/KotAWG_*_Linux_x64.run"
 
       - name: Upload Linux SHA-256
@@ -244,9 +270,9 @@ jobs:
             cat /tmp/SHA256SUMS.txt
             echo '```'
             echo "Verify locally:"
-            echo '- **Windows (PowerShell):** `Get-FileHash -Algorithm SHA256 .\KotAWG_1.05_Windows_x64.exe`'
-            echo '- **macOS:** `shasum -a 256 KotAWG_1.05_macOS_arm64.pkg`'
-            echo '- **Linux:** `sha256sum KotAWG_1.05_Linux_x64.run`'
+            echo '- **Windows (PowerShell):** `Get-FileHash -Algorithm SHA256 .\KotAWG_*_Windows_x64.exe`'
+            echo '- **macOS:** `shasum -a 256 KotAWG_*_macOS_arm64.pkg`'
+            echo '- **Linux:** `sha256sum KotAWG_*_Linux_x64.run`'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload SHA256SUMS.txt

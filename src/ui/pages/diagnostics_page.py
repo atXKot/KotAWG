@@ -52,8 +52,6 @@ class DiagnosticsPage(QWidget):
         self._cached_search_lower: str = ""
         self._dirty_while_hidden = False
         self._active_level_filter = "ALL"
-        self._last_route_result: Optional[RouteTestResult] = None
-        self._route_worker: Optional[_RouteTestWorker] = None
         self._fmt_cache: dict[str, QTextCharFormat] = {}
 
         self._flush_timer = QTimer(self)

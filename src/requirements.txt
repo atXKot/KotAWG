@@ -1,6 +1,6 @@
-PySide6>=6.7.0
-PyYAML>=6.0.1
-requests>=2.31.0
-websocket-client>=1.8.0
-psutil>=5.9.8
-pyinstaller>=6.6.0
+PySide6>=6.7.0,<7.0.0
+PyYAML>=6.0.1,<7.0.0
+requests>=2.31.0,<3.0.0
+websocket-client>=1.8.0,<2.0.0
+psutil>=5.9.8,<8.0.0
+pyinstaller>=6.6.0,<7.0.0

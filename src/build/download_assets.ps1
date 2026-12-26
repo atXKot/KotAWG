@@ -40,6 +40,20 @@ try {
         $zipPath = Join-Path $TempDir $zipName
         Write-Host "      Скачивание $zipName ($tag)..." -ForegroundColor Gray
         Invoke-WebRequest -Uri $dlUrl -OutFile $zipPath -Headers $Headers -UseBasicParsing
+        # Verify official GitHub SHA-256 digest before extracting executable
+        $eaHtml = (Invoke-WebRequest -Uri "https://github.com/MetaCubeX/mihomo/releases/expanded_assets/$tag" -Headers $Headers -UseBasicParsing).Content
+        $escapedTag = [regex]::Escape($tag)
+        $escapedZip = [regex]::Escape($zipName)
+        $shaMatch = [regex]::Match($eaHtml, "/releases/download/$escapedTag/$escapedZip(?:(?!</li>).)*?sha256:([a-fA-F0-9]{64})", [System.Text.RegularExpressions.RegexOptions]::Singleline)
+        if (-not $shaMatch.Success) {
+            throw "Не удалось получить официальную контрольную сумму SHA-256 для $zipName с GitHub."
+        }
+        $expectedSha = $shaMatch.Groups[1].Value.ToLower()
+        $actualSha = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLower()
+        if ($actualSha -ne $expectedSha) {
+            throw "Контрольная сумма SHA-256 для $zipName не совпала! Ожидалось $expectedSha, получено $actualSha."
+        }
+        Write-Host "      SHA-256 подтверждён: $actualSha" -ForegroundColor DarkGreen
         $extractDir = Join-Path $TempDir "mihomo"
         Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
         $exe = Get-ChildItem -Path $extractDir -Filter "*.exe" -Recurse | Select-Object -First 1

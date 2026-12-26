@@ -7,7 +7,7 @@ PYTHON_BIN="${PYTHON_BIN:-/tmp/kotawg_mac_venv/bin/python}"
 PYINSTALLER_BIN="${PYINSTALLER_BIN:-/tmp/kotawg_mac_venv/bin/pyinstaller}"
 STAGE_DIR="/tmp/kotawg_mac_build"
 DIST_OUT="$PROJECT_DIR/dist"
-APP_VERSION="1.05"
+APP_VERSION="$(PYTHONPATH="$PROJECT_DIR" "$PYTHON_BIN" -c 'import version; print(version.APP_VERSION)')"
 PKG_NAME="KotAWG_${APP_VERSION}_macOS_arm64.pkg"
 
 echo "==> [1/5] Generating macOS .icns icon..."
@@ -47,6 +47,39 @@ echo "==> [4/5] Building macOS .pkg installer (arm64-only + LaunchDaemon helper)
 ditto "$APP_BUNDLE" "$STAGE_DIR/pkgroot/Applications/KotAWG.app"
 
 mkdir -p "$STAGE_DIR/scripts"
+cat > "$STAGE_DIR/scripts/preinstall" <<'PREEOF'
+#!/usr/bin/env bash
+set -u
+
+LOG_FILE="/var/log/kotawg_install.log"
+exec >>"$LOG_FILE" 2>&1
+echo "=== KotAWG preinstall (clean upgrade, preserving ~/Library/Application Support/KotAWG) $(date) ==="
+
+APP_PATH="/Applications/KotAWG.app"
+APP_BIN="${APP_PATH}/Contents/MacOS/KotAWG"
+
+# Stop running KotAWG GUI cleanly and wait up to 5s before removing old app bundle
+/usr/bin/pkill -x KotAWG 2>/dev/null || true
+for _ in $(seq 1 25); do
+    /usr/bin/pgrep -x KotAWG >/dev/null 2>&1 || break
+    /bin/sleep 0.2
+done
+
+# Stop helper LaunchDaemon so routes & utun19 are released cleanly
+/bin/launchctl bootout system/com.kotawg.helper 2>/dev/null || true
+/bin/rm -f /var/run/kotawg_helper.sock
+
+# Restore routes/DNS if old app exists, then remove old app bundle cleanly
+if [ -x "$APP_BIN" ]; then
+    "$APP_BIN" --restore-routes 2>/dev/null || true
+fi
+if [ -d "$APP_PATH" ]; then
+    /bin/rm -rf "$APP_PATH"
+fi
+exit 0
+PREEOF
+chmod +x "$STAGE_DIR/scripts/preinstall"
+
 cat > "$STAGE_DIR/scripts/postinstall" <<'POSTEOF'
 #!/usr/bin/env bash
 set -u

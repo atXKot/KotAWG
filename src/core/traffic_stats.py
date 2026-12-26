@@ -93,11 +93,15 @@ class TrafficStatsStore:
                         if isinstance(entry, dict):
                             c_min = int(entry.get("cutoff_min", 0) or 0)
                             sub = entry.get("sub")
+                            sub_hour = entry.get("sub_hour")
                             if isinstance(sub, list) and len(sub) == 4:
-                                parsed_resets[pkey] = {
+                                item: dict[str, object] = {
                                     "cutoff_min": c_min,
                                     "sub": [max(0, int(x)) for x in sub],
                                 }
+                                if isinstance(sub_hour, list) and len(sub_hour) == 4:
+                                    item["sub_hour"] = [max(0, int(x)) for x in sub_hour]
+                                parsed_resets[pkey] = item
                 self._resets = parsed_resets
             except Exception as exc:
                 logger.warning("Failed to load traffic_stats.json: %s", exc)
@@ -147,16 +151,16 @@ class TrafficStatsStore:
                 fp.write(payload_json)
                 fp.flush()
                 os.fsync(fp.fileno())
-            for attempt in range(4):
+            for attempt in range(8):
                 try:
                     tmp.replace(self._path)
                     return
                 except PermissionError:
-                    if attempt == 3:
-                        self._path.write_text(payload_json, encoding="utf-8")
+                    if attempt == 7:
                         tmp.unlink(missing_ok=True)
+                        logger.warning("Could not atomically replace traffic_stats.json (file locked); preserving existing file.")
                         return
-                    time.sleep(0.035 * (attempt + 1))
+                    time.sleep(0.03 * (attempt + 1))
         except Exception as exc:
             if tmp is not None:
                 tmp.unlink(missing_ok=True)

@@ -1,9 +1,13 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller specification for KotAWG macOS Apple Silicon (arm64) .app bundle."""
 
+import sys
 from pathlib import Path
 
 ROOT = Path(SPECPATH).parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from version import APP_VERSION
 BIN_DIR = ROOT / "assets" / "bin"
 GEO_DIR = ROOT / "assets" / "geodata"
 ICON_PATH = ROOT / "assets" / "icons" / "kotawg.icns"
@@ -34,7 +38,10 @@ a = Analysis(
         "websocket",
         "psutil",
         "requests",
+        "core.app_updater",
         "core.mac_privileged_supervisor",
+        "network.amnezia_guard",
+        "version",
     ],
     hookspath=[],
     hooksconfig={},
@@ -119,13 +126,13 @@ app = BUNDLE(
     name="KotAWG.app",
     icon=str(ICON_PATH) if ICON_PATH.is_file() else None,
     bundle_identifier="com.kotawg.gateway",
-    version="1.05",
+    version=APP_VERSION,
     info_plist={
         "CFBundleName": "KotAWG",
         "CFBundleDisplayName": "KotAWG",
         "CFBundleIdentifier": "com.kotawg.gateway",
-        "CFBundleShortVersionString": "1.05",
-        "CFBundleVersion": "1.05",
+        "CFBundleShortVersionString": APP_VERSION,
+        "CFBundleVersion": APP_VERSION,
         "LSMinimumSystemVersion": "12.0",
         "NSHighResolutionCapable": True,
         "LSApplicationCategoryType": "public.app-category.utilities",

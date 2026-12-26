@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import os
-import shlex
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import IO, Optional
 
@@ -48,7 +48,11 @@ def relaunch_as_admin(extra_args: Optional[list[str]] = None) -> bool:
             env_args.append(f"{key}={val}")
 
     try:
-        subprocess.Popen([pkexec, *env_args, *cmd_parts])
+        proc = subprocess.Popen([pkexec, *env_args, *cmd_parts])
+        time.sleep(0.25)
+        rc = proc.poll()
+        if rc is not None and rc != 0:
+            return False
         return True
     except Exception:
         return False

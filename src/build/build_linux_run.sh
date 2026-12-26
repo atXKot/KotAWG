@@ -7,7 +7,7 @@ PYTHON_BIN="${PYTHON_BIN:-/tmp/kotawg_linux_venv/bin/python}"
 PYINSTALLER_BIN="${PYINSTALLER_BIN:-/tmp/kotawg_linux_venv/bin/pyinstaller}"
 STAGE_DIR="/tmp/kotawg_linux_build"
 DIST_OUT="$PROJECT_DIR/dist"
-APP_VERSION="1.05"
+APP_VERSION="$(PYTHONPATH="$PROJECT_DIR" "$PYTHON_BIN" -c 'import version; print(version.APP_VERSION)')"
 RUN_NAME="KotAWG_${APP_VERSION}_Linux_x64.run"
 
 echo "==> [1/4] Generating Linux PNG icon..."
@@ -50,7 +50,7 @@ cat > "$STUB_FILE" <<'STUBEOF'
 set -euo pipefail
 
 APP_NAME="KotAWG"
-APP_VERSION="1.05"
+APP_VERSION="__KOTAWG_APP_VERSION__"
 INSTALL_DIR="/opt/KotAWG"
 BIN_LINK="/usr/local/bin/kotawg"
 SERVICE_NAME="kotawg-helper.service"
@@ -82,6 +82,11 @@ _elevate_if_needed() {
 
 _do_uninstall() {
     echo "==> Uninstalling ${APP_NAME}..."
+    pkill -x KotAWG 2>/dev/null || true
+    for _ in $(seq 1 25); do
+        pgrep -x KotAWG >/dev/null 2>&1 || break
+        sleep 0.2
+    done
     if command -v systemctl >/dev/null 2>&1; then
         systemctl stop "${SERVICE_NAME}" 2>/dev/null || true
         systemctl disable "${SERVICE_NAME}" 2>/dev/null || true
@@ -122,11 +127,19 @@ fi
 
 echo "==> Installing ${APP_NAME} ${APP_VERSION} (Linux x86_64)..."
 
-# Stop previous helper daemon & restore routes before replacing binaries
+# Clean upgrade: stop previous GUI + helper daemon, restore routes, and remove old binaries
+# (User settings in ~/.config/KotAWG are NEVER touched and are 100% preserved!)
 if command -v systemctl >/dev/null 2>&1; then
     systemctl stop "${SERVICE_NAME}" 2>/dev/null || true
 fi
-pkill -f "/opt/KotAWG/KotAWG --kotawg-daemon" 2>/dev/null || true
+pkill -x KotAWG 2>/dev/null || true
+for _ in $(seq 1 25); do
+    pgrep -x KotAWG >/dev/null 2>&1 || break
+    sleep 0.2
+done
+if [ -x "${INSTALL_DIR}/KotAWG" ]; then
+    "${INSTALL_DIR}/KotAWG" --restore-routes 2>/dev/null || true
+fi
 rm -f "${SOCK_PATH}"
 
 TMP_EXTRACT="$(mktemp -d /tmp/kotawg_install.XXXXXX)"
@@ -195,6 +208,11 @@ set -euo pipefail
 if [ "${EUID:-$(id -u)}" -ne 0 ]; then
     exec sudo /bin/bash "$0" "$@"
 fi
+pkill -x KotAWG 2>/dev/null || true
+for _ in $(seq 1 25); do
+    pgrep -x KotAWG >/dev/null 2>&1 || break
+    sleep 0.2
+done
 systemctl stop kotawg-helper.service 2>/dev/null || true
 systemctl disable kotawg-helper.service 2>/dev/null || true
 if [ -x /opt/KotAWG/KotAWG ]; then
@@ -261,6 +279,7 @@ exit 0
 __KOTAWG_ARCHIVE_BELOW__
 STUBEOF
 
+sed -i "s/__KOTAWG_APP_VERSION__/${APP_VERSION}/g" "$STUB_FILE"
 OUT_RUN="$DIST_OUT/$RUN_NAME"
 cat "$STUB_FILE" "$PAYLOAD_TAR" > "$OUT_RUN"
 chmod +x "$OUT_RUN"

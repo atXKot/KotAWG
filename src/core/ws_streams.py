@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import json
 import logging
+import random
 import select
 import socket
 import sys
@@ -102,6 +103,7 @@ class ConnectionsTelemetryWorker(QThread):
     """Subscribes to Mihomo WS /connections to compute real-time RX/TX per stream."""
 
     snapshot_ready = Signal(object)  # StreamTrafficSnapshot
+    controller_lost = Signal()  # Emitted when Mihomo API WS fails consecutively (e.g. daemon core crash)
 
     def __init__(self, port: int, secret: str, parent=None) -> None:
         super().__init__(parent)
@@ -137,6 +139,8 @@ class ConnectionsTelemetryWorker(QThread):
 
         prev_conn_bytes: dict[str, tuple[int, int]] = {}
         last_ts = time.monotonic()
+        consecutive_failures = 0
+        lost_emitted = False
 
         while self._running:
             try:
@@ -148,6 +152,8 @@ class ConnectionsTelemetryWorker(QThread):
                 ws.settimeout(3.0)
                 ws.connect(url, header=ws_headers, http_proxy_host=None, http_proxy_port=None)
                 ws.settimeout(5.0)
+                consecutive_failures = 0
+                lost_emitted = False
                 prev_conn_bytes.clear()
                 last_ts = time.monotonic()
                 first_tick = True
@@ -217,8 +223,13 @@ class ConnectionsTelemetryWorker(QThread):
                         self.snapshot_ready.emit(snap)
             except Exception as exc:
                 if self._running:
-                    logger.debug("Connections WS reconnecting: %s", exc)
-                    self._stop_evt.wait(1.2)
+                    consecutive_failures += 1
+                    logger.debug("Connections WS reconnecting (attempt %d): %s", consecutive_failures, exc)
+                    if consecutive_failures == 3 and not lost_emitted:
+                        lost_emitted = True
+                        self.controller_lost.emit()
+                    delay = min(15.0, (1.2 * (2 ** min(consecutive_failures - 1, 4))) + random.uniform(0.0, 0.5))
+                    self._stop_evt.wait(delay)
             finally:
                 with self._ws_lock:
                     old_ws = self._ws
@@ -266,6 +277,7 @@ class CoreLogWorker(QThread):
     def run(self) -> None:
         url = f"ws://127.0.0.1:{self._port}/logs?level=info"
         ws_headers = [f"Authorization: Bearer {self._secret}"] if self._secret else None
+        consecutive_failures = 0
 
         while self._running:
             try:
@@ -277,6 +289,7 @@ class CoreLogWorker(QThread):
                 ws.settimeout(3.0)
                 ws.connect(url, header=ws_headers, http_proxy_host=None, http_proxy_port=None)
                 ws.settimeout(5.0)
+                consecutive_failures = 0
 
                 while self._running:
                     try:
@@ -292,8 +305,10 @@ class CoreLogWorker(QThread):
                         self.log_received.emit(level, payload)
             except Exception as exc:
                 if self._running:
-                    logger.debug("Logs WS reconnecting: %s", exc)
-                    self._stop_evt.wait(1.5)
+                    consecutive_failures += 1
+                    logger.debug("Logs WS reconnecting (attempt %d): %s", consecutive_failures, exc)
+                    delay = min(15.0, (1.5 * (2 ** min(consecutive_failures - 1, 4))) + random.uniform(0.0, 0.5))
+                    self._stop_evt.wait(delay)
             finally:
                 with self._ws_lock:
                     old_ws = self._ws

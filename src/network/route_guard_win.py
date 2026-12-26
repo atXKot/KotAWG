@@ -24,16 +24,64 @@ SHIELD_HIJACK_DNS = "198.19.0.2"
 NRPT_SHIELD_COMMENT = "KotAWG_DNS_Shield"
 
 
-def _backup_file() -> Path:
+def _legacy_backup_file() -> Path:
     return get_app_data_dir() / "intercept_metric_backup.json"
+
+
+def _programdata_backup_file() -> Optional[Path]:
+    if sys.platform != "win32":
+        return None
+    prog_data = os.environ.get("PROGRAMDATA")
+    if not prog_data:
+        return None
+    return Path(prog_data) / "KotAWG" / "intercept_metric_backup.json"
+
+
+def _backup_file() -> Path:
+    """Store route/metric rollback state in ACL-hardened %PROGRAMDATA%\\KotAWG when running elevated."""
+    if sys.platform == "win32":
+        from utils.privileges import is_admin
+
+        pd_bf = _programdata_backup_file()
+        if pd_bf is not None and is_admin():
+            try:
+                pd_bf.parent.mkdir(parents=True, exist_ok=True)
+                return pd_bf
+            except OSError:
+                pass
+    return _legacy_backup_file()
+
+
+def _save_backup_atomic(bf: Path, data: dict[str, object]) -> None:
+    tmp_bf = bf.with_name(f"{bf.name}.{os.getpid()}.tmp")
+    try:
+        with tmp_bf.open("w", encoding="utf-8") as fp:
+            fp.write(json.dumps(data, ensure_ascii=False, indent=2))
+            fp.flush()
+            os.fsync(fp.fileno())
+        os.replace(tmp_bf, bf)
+    except Exception:
+        try:
+            tmp_bf.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def has_pending_route_backup() -> bool:
     """Return True if an uncleaned route/metric backup file exists from an abnormal shutdown."""
-    try:
-        return _backup_file().is_file()
-    except OSError:
-        return False
+    candidates: list[Path] = []
+    pd_bf = _programdata_backup_file()
+    if pd_bf is not None:
+        candidates.append(pd_bf)
+    candidates.append(_legacy_backup_file())
+    for cand in candidates:
+        try:
+            if cand.is_file():
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def _sanitize_iface(raw: str) -> str:
@@ -404,11 +452,10 @@ if ($phys) {
         existing_backup["vpn_dns_prefixes"] = list(dict.fromkeys(prev_dns + vpn_dns_prefixes))
 
     try:
-        tmp_bf = bf.with_name(f"{bf.name}.{os.getpid()}.tmp")
-        tmp_bf.write_text(json.dumps(existing_backup, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp_bf, bf)
-    except Exception:
-        pass
+        _save_backup_atomic(bf, existing_backup)
+    except Exception as exc:
+        logger.error("Could not write Windows pre-apply route backup: %s", exc)
+        return False, f"Не удалось сохранить бэкап маршрутов перед их изменением: {exc}"
 
     ps_dns_pfx_arr = "@(" + ",".join(f"'{p}'" for p in vpn_dns_prefixes) + ")"
     ps_ep_arr = "@(" + ",".join(f"'{c}'" for c in ep_cidrs) + ")"
@@ -555,12 +602,7 @@ def apply_intercept_metrics(
         "tun_dns_ip": clean_tun_dns,
     }
     try:
-        tmp_bf = bf.with_name(f"{bf.name}.{os.getpid()}.tmp")
-        with tmp_bf.open("w", encoding="utf-8") as fp:
-            fp.write(json.dumps(backup, ensure_ascii=False, indent=2))
-            fp.flush()
-            os.fsync(fp.fileno())
-        tmp_bf.replace(bf)
+        _save_backup_atomic(bf, backup)
     except Exception as exc:
         logger.warning("Could not write route/DNS backup: %s", exc)
 
@@ -756,10 +798,12 @@ def restore_intercept_metrics(
         return True, ""
 
     bf = _backup_file()
+    legacy_bf = _legacy_backup_file()
+    read_bf = bf if bf.exists() else (legacy_bf if legacy_bf.exists() else bf)
     data: dict[str, object] = {}
-    if bf.exists():
+    if read_bf.exists():
         try:
-            data = json.loads(bf.read_text(encoding="utf-8"))
+            data = json.loads(read_bf.read_text(encoding="utf-8"))
         except Exception:
             data = {}
     elif not fallback_vpn_name and not fallback_phys_name:
@@ -886,14 +930,14 @@ if ($env:NG_HM_JSON) {{
 }}
 Clear-DnsClientCache
 
-# 5. Fast safety net: if an UP physical adapter ever lost its On-link LAN subnet route, auto-restart it cleanly
+# 5. Fast safety net: if an UP physical adapter lost ALL active IPv4 routes, auto-restart it cleanly
 if ($env:NG_PHYS) {{
     $physAd = Get-NetAdapter -Name $env:NG_PHYS -ErrorAction SilentlyContinue
     $physNow = if ($physAd -and $physAd.Status -eq 'Up') {{ Get-NetIPInterface -InterfaceAlias $env:NG_PHYS -AddressFamily IPv4 }} else {{ $null }}
     if ($physNow) {{
-        $hasOnLink = [bool](Get-NetRoute -PolicyStore ActiveStore -InterfaceIndex $physNow.ifIndex -AddressFamily IPv4 |
-            Where-Object {{ $_.NextHop -eq '0.0.0.0' -and $_.DestinationPrefix -notlike '224.*' -and $_.DestinationPrefix -ne '255.255.255.255/32' }})
-        if (-not $hasOnLink) {{
+        $allIfRoutes = @(Get-NetRoute -PolicyStore ActiveStore -InterfaceIndex $physNow.ifIndex -AddressFamily IPv4 |
+            Where-Object {{ $_.DestinationPrefix -notlike '224.*' -and $_.DestinationPrefix -ne '255.255.255.255/32' -and $_.DestinationPrefix -notlike '127.*' }})
+        if ($allIfRoutes.Count -eq 0) {{
             $bounced = $true
             Restart-NetAdapter -Name $env:NG_PHYS -Confirm:$false
             for ($i = 0; $i -lt 10; $i++) {{
@@ -926,6 +970,11 @@ Write-Output "RESTORED|BOUNCED=$bounced|VPN=$vpnDiag"
     )
     if ok and "RESTORED|" in out:
         bf.unlink(missing_ok=True)
+        if legacy_bf != bf:
+            try:
+                legacy_bf.unlink(missing_ok=True)
+            except OSError:
+                pass
         last_line = next((ln for ln in reversed(out.splitlines()) if "RESTORED|" in ln), out.splitlines()[-1])
         if "BOUNCED=True" in last_line:
             return True, f"Маршруты восстановлены; выполнен авто-перезапуск адаптера {phys_name}."

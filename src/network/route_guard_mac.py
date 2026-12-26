@@ -40,10 +40,32 @@ def _backup_file() -> Path:
 
 def has_pending_route_backup() -> bool:
     """Return True if an uncleaned route/DNS backup file exists from an abnormal shutdown."""
+    candidates = [
+        Path("/Library/Application Support/KotAWG/intercept_metric_backup.json"),
+        get_app_data_dir() / "intercept_metric_backup.json",
+    ]
+    for cand in candidates:
+        try:
+            if cand.is_file():
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _save_backup_atomic(bf: Path, data: dict[str, object]) -> None:
+    tmp_bf = bf.with_name(f"{bf.name}.{os.getpid()}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(tmp_bf), flags, 0o600)
     try:
-        return _backup_file().is_file()
-    except OSError:
-        return False
+        with os.fdopen(fd, "w", encoding="utf-8") as fp:
+            fp.write(json.dumps(data, ensure_ascii=False, indent=2))
+            fp.flush()
+            os.fsync(fp.fileno())
+        os.replace(tmp_bf, bf)
+    except Exception:
+        tmp_bf.unlink(missing_ok=True)
+        raise
 
 
 def _sanitize_ipv4_addr(raw: str, default: str = "") -> str:
@@ -341,9 +363,10 @@ def pre_apply_vpn_routes(
     existing_backup["added_ifscope_vpn"] = added_ifscope_vpn
 
     try:
-        bf.write_text(json.dumps(existing_backup, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception:
-        pass
+        _save_backup_atomic(bf, existing_backup)
+    except Exception as exc:
+        logger.error("Could not write macOS pre-apply route backup: %s", exc)
+        return False, f"Не удалось сохранить бэкап маршрутов macOS: {exc}"
 
     return True, "PRE_OK"
 
@@ -462,14 +485,7 @@ def apply_intercept_metrics(
         existing_backup["tun_routes"] = clean_tun_routes
 
     try:
-        tmp_bf = bf.with_name(f"{bf.name}.{os.getpid()}.tmp")
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(str(tmp_bf), flags, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fp:
-            fp.write(json.dumps(existing_backup, ensure_ascii=False, indent=2))
-            fp.flush()
-            os.fsync(fp.fileno())
-        os.replace(tmp_bf, bf)
+        _save_backup_atomic(bf, existing_backup)
     except Exception as exc:
         logger.warning("Could not write macOS route/DNS backup: %s", exc)
 
@@ -606,6 +622,12 @@ def restore_intercept_metrics(
     flush_macos_dns_cache()
     if dns_restored:
         bf.unlink(missing_ok=True)
+        user_bf = get_app_data_dir() / "intercept_metric_backup.json"
+        if user_bf != bf:
+            try:
+                user_bf.unlink(missing_ok=True)
+            except OSError:
+                pass
         return True, "Маршруты macOS и системный DNS восстановлены."
     return False, "Маршруты macOS сброшены, но не удалось восстановить DNS (бэкап сохранён)."
 

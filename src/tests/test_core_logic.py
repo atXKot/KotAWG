@@ -1074,6 +1074,95 @@ class TestKotAWGThreeModes(unittest.TestCase):
             self.assertIn("процесс", RuleType.PROCESS_NAME.label_ru)
             self.assertIn("process", RuleType.PROCESS_NAME.label_en)
 
+    def test_v105_ruthless_audit_security_and_reliability_regressions(self) -> None:
+        """Verify all v1.05 audit fixes: LAN auth, macOS RFC1918 route exclusion, sub_hour persistence,
+        RoutingList app counts, URL+port route tester, Linux physical iface prefix, and YAML secret masking."""
+        import ipaddress
+        import re
+        import tempfile
+        import time
+        from pathlib import Path
+        from config_builder.models import RoutingList
+        from core.traffic_stats import TrafficStatsStore
+        from network.interface_detector_linux import _is_physical_iface as linux_is_phys
+        from network.interface_detector_mac import compute_non_colliding_tun_routes
+
+        # 1. F-08: allow_lan=True must always include authentication token (never open LAN proxy)
+        cfg_lan = AppConfig(allow_lan=True)
+        gen_lan = generate_mihomo_config(
+            app_config=cfg_lan,
+            physical_interface="Ethernet 3",
+            api_secret="0123456789abcdef0123456789abcdef",
+            external_vpn_interface="AmneziaVPN",
+            external_vpn_dns=["100.64.0.1"],
+        )
+        parsed_lan = yaml.safe_load(gen_lan.yaml_text)
+        self.assertTrue(parsed_lan["allow-lan"])
+        self.assertEqual(parsed_lan["authentication"], ["kotawg:0123456789abcdef01234567"])
+
+        # 2. F-11: Linux _is_physical_iface must not match arbitrary 'p*' names, only real biosdevname p<N>p<M>
+        self.assertFalse(linux_is_phys("p0", "kotawg0"))
+        self.assertFalse(linux_is_phys("proxy0", "kotawg0"))
+        self.assertFalse(linux_is_phys("podman0", "kotawg0"))
+        self.assertTrue(linux_is_phys("p2p1", "kotawg0"))
+        self.assertTrue(linux_is_phys("enp3s0", "kotawg0"))
+
+        # 3. F-11: macOS compute_non_colliding_tun_routes must exclude 172.16/12, 192.168/16, 169.254/16
+        fake_netstat = "Destination Gateway Flags Netif\n0/1 link#20 UCS utun4\n128.0/1 link#20 UCS utun4\n"
+        tun_cidrs = compute_non_colliding_tun_routes("utun19", netstat_out=fake_netstat)
+        forbidden_nets = [
+            ipaddress.ip_network("10.0.0.0/8"),
+            ipaddress.ip_network("100.64.0.0/10"),
+            ipaddress.ip_network("169.254.0.0/16"),
+            ipaddress.ip_network("172.16.0.0/12"),
+            ipaddress.ip_network("192.168.0.0/16"),
+        ]
+        for c in tun_cidrs:
+            net = ipaddress.ip_network(c)
+            for fnet in forbidden_nets:
+                self.assertFalse(net.overlaps(fnet), f"macOS utun route {c} overlaps forbidden {fnet}!")
+
+        # 4. F-11: TrafficStatsStore persists sub_hour reset offsets across reload
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "stats.json"
+            st1 = TrafficStatsStore(p)
+            now_sec = time.time()
+            cur_min = int(now_sec // 60)
+            cur_hour_start_min = (cur_min // 60) * 60
+            st1._buckets[cur_hour_start_min] = [400_000, 100_000, 200_000, 50_000]
+            st1._buckets[cur_min] = [100_000, 20_000, 30_000, 10_000]
+            st1.reset("1d")
+            st1.save(force=True)
+            st2 = TrafficStatsStore(p)
+            self.assertEqual(st2.get_totals("1d"), (0, 0, 0, 0))
+            st2._rollup_and_prune(now_sec + 3 * 3600)
+            st2._invalidate_cache()
+            self.assertEqual(st2.get_totals("1d"), (0, 0, 0, 0))
+
+        # 5. F-13: RoutingList.counts_with_apps() counts domains, IPs, and apps
+        rl = RoutingList(name="Mix", entries=["example.com", "1.2.3.4/32", "discord.exe", "app:Google Chrome"])
+        self.assertEqual(rl.counts(), (1, 1))
+        self.assertEqual(rl.counts_with_apps(), (1, 1, 2))
+
+        # 6. F-13: route_tester extracts :port even when URL has https:// scheme, and matches GEOSITE,category-ru
+        cfg_m1 = AppConfig(routing_mode=RoutingMode.SPLIT_RU_VPN, block_browser_doh=True, ru_preset_enabled=True)
+        res_doh = test_route("https://8.8.8.8:853/dns-query", cfg_m1, "Ethernet 3", True, "AmneziaVPN")
+        self.assertTrue(res_doh.is_rejected)
+        res_ru = test_route("some-unknown-site.ru", cfg_m1, "Ethernet 3", True, "AmneziaVPN", has_geodata=True)
+        self.assertEqual(res_ru.target_stream, StreamType.DIRECT)
+
+        # 7. F-10: about_page must never use setOpenExternalLinks(True) (High-IL browser launch guard)
+        about_src = (Path(__file__).resolve().parent.parent / "ui" / "pages" / "about_page.py").read_text(encoding="utf-8")
+        self.assertNotIn("setOpenExternalLinks(True)", about_src)
+        self.assertIn("linkActivated.connect(_open_external_url)", about_src)
+
+        # 8. F-10: YAML secret masking regex strips both secret and kotawg LAN auth token
+        masked = re.sub(r"(?m)^secret:\s*.*$", "secret: '<SESSION_SECRET>'", gen_lan.yaml_text)
+        masked = re.sub(r"(?m)^(\s*-\s*)['\"]?kotawg:[^\s'\"#]+['\"]?", r"\1kotawg:<SESSION_SECRET>", masked)
+        self.assertNotIn("0123456789abcdef", masked)
+        self.assertIn("secret: '<SESSION_SECRET>'", masked)
+        self.assertIn("kotawg:<SESSION_SECRET>", masked)
+
 
 if __name__ == "__main__":
     unittest.main()

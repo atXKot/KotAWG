@@ -36,6 +36,7 @@ from core.engine import GatewayState
 from core.ws_streams import StreamTrafficSnapshot
 from network.interface_detector import NetworkAdapterInfo
 from utils.i18n import get_language, tr
+from version import APP_GITHUB_REPO, APP_VERSION
 from ui.theme import ThemePalette
 from ui.widgets.flow_layout import FlowLayout
 from ui.widgets.gateway_button import GatewayHeroWidget
@@ -208,6 +209,7 @@ class DashboardPage(QWidget):
     update_geodata_requested = Signal()
     geodata_urls_changed = Signal(str, str)
     update_core_requested = Signal()
+    update_app_requested = Signal()
     stats_period_changed = Signal(str)
     stats_reset_requested = Signal(str)
 
@@ -232,6 +234,7 @@ class DashboardPage(QWidget):
         self._compact_net: Optional[bool] = None
         self._compact_geo: Optional[bool] = None
         self._compact_core: Optional[bool] = None
+        self._compact_app: Optional[bool] = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -497,7 +500,7 @@ class DashboardPage(QWidget):
         self._mtu_unit_lbl.setObjectName("MutedLabel")
         mtu_flow.addWidget(self._mtu_unit_lbl)
 
-        for preset_val in (1280, 1400, 1500):
+        for preset_val in (1280, 1376, 1400, 1500):
             p_btn = QPushButton(str(preset_val))
             p_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             p_btn.setFixedWidth(66)
@@ -562,6 +565,31 @@ class DashboardPage(QWidget):
         self._update_core_btn.clicked.connect(self.update_core_requested.emit)
 
         tools_vbox.addLayout(self._core_container)
+
+        # Row 4: KotAWG App Version & GitHub Releases Updater (stable releases only)
+        self._app_container = QVBoxLayout()
+        self._app_container.setContentsMargins(0, 0, 0, 0)
+        self._app_container.setSpacing(6)
+
+        self._app_lbl = QLabel("Версия программы:")
+        self._app_lbl.setStyleSheet("font-weight: 600;")
+
+        self._app_ver_lbl = QLabel(f"v{APP_VERSION}")
+        self._app_ver_lbl.setStyleSheet("font-weight: 700;")
+
+        self._app_status_lbl = QLabel(f"GitHub: {APP_GITHUB_REPO}")
+        self._app_status_lbl.setObjectName("MutedLabel")
+        self._app_status_lbl.setWordWrap(True)
+        self._app_status_lbl.setMinimumWidth(0)
+        self._app_status_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+
+        self._update_app_btn = QPushButton("🔍 Проверить обновления")
+        self._update_app_btn.setObjectName("PrimaryButton")
+        self._update_app_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._update_app_btn.setToolTip("Проверить наличие стабильного релиза KotAWG на GitHub")
+        self._update_app_btn.clicked.connect(self.update_app_requested.emit)
+
+        tools_vbox.addLayout(self._app_container)
         self._root.addWidget(self._tools_card)
         self._root.addStretch()
 
@@ -616,6 +644,8 @@ class DashboardPage(QWidget):
         self._geo_update_btn.setText(tr("dash_geo_update"))
         self._core_lbl.setText(tr("dash_core_label"))
         self._update_core_btn.setText(tr("dash_core_update"))
+        self._app_lbl.setText("App version:" if is_en else "Версия программы:")
+        self._update_app_btn.setText("🔍 Check updates" if is_en else "🔍 Проверить обновления")
         self._ks_label.setText(
             "⚠  No response via physical adapter while AmneziaVPN is active. "
             "Open AmneziaVPN → Connection settings and make sure KillSwitch is disabled."
@@ -686,6 +716,11 @@ class DashboardPage(QWidget):
         if compact_core != self._compact_core:
             self._compact_core = compact_core
             self._rebuild_core_layout(compact_core)
+
+        compact_app = viewport_width < 740
+        if compact_app != self._compact_app:
+            self._compact_app = compact_app
+            self._rebuild_app_layout(compact_app)
 
     def _toggle_speed_units(self) -> None:
         self._use_bits_speed = not self._use_bits_speed
@@ -818,6 +853,28 @@ class DashboardPage(QWidget):
             btns.addWidget(self._update_core_btn)
             self._core_container.addLayout(btns)
 
+    def _rebuild_app_layout(self, compact: bool) -> None:
+        _detach_layout_items(self._app_container)
+        if not compact:
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            row.addWidget(self._app_lbl)
+            row.addWidget(self._app_ver_lbl)
+            row.addWidget(self._app_status_lbl, 1)
+            row.addWidget(self._update_app_btn)
+            self._app_container.addLayout(row)
+        else:
+            top = QHBoxLayout()
+            top.setSpacing(8)
+            top.addWidget(self._app_lbl)
+            top.addWidget(self._app_ver_lbl)
+            top.addWidget(self._app_status_lbl, 1)
+            self._app_container.addLayout(top)
+
+            btns = FlowLayout(margin=0, h_spacing=8, v_spacing=6)
+            btns.addWidget(self._update_app_btn)
+            self._app_container.addLayout(btns)
+
     # ------------------------------------------------------------------
     # Theme, Modes & Controls
     # ------------------------------------------------------------------
@@ -830,6 +887,7 @@ class DashboardPage(QWidget):
         self._refresh_mode_buttons()
         self._refresh_stats_theme()
         self._core_ver_lbl.setStyleSheet(f"font-weight: 700; color: {palette.accent};")
+        self._app_ver_lbl.setStyleSheet(f"font-weight: 700; color: {palette.accent};")
 
     def _on_mode_btn_clicked(self, mode: RoutingMode) -> None:
         if mode == self._current_mode:
@@ -940,6 +998,10 @@ class DashboardPage(QWidget):
         self._core_status_lbl.setText(message)
         self._update_core_btn.setEnabled(not busy)
 
+    def set_app_update_status(self, message: str, busy: bool = False) -> None:
+        self._app_status_lbl.setText(message)
+        self._update_app_btn.setEnabled(not busy)
+
     def _open_geo_sources_dialog(self) -> None:
         dlg = GeoSourcesDialog(self._geoip_url, self._geosite_url, self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
@@ -999,7 +1061,7 @@ class DashboardPage(QWidget):
         if active_ext:
             ext_auto_lbl = f"Auto ({active_ext.name})" if en else f"Авто ({active_ext.name})"
         else:
-            ext_auto_lbl = "Auto (waiting for AmneziaVPN)" if en else "Авто (ожидание AmneziaVPN)"
+            ext_auto_lbl = "Auto (launch AmneziaVPN)" if en else "Авто (запустите AmneziaVPN)"
         self._ext_combo.addItem(ext_auto_lbl, "AUTO")
         ext_sel = 0
         for idx, vpn in enumerate(ext_vpns, start=1):
@@ -1056,7 +1118,7 @@ class DashboardPage(QWidget):
             )
         else:
             self._ext_vpn_badge.setText(
-                "○ Waiting for AmneziaVPN..." if en else "○ Ожидание AmneziaVPN..."
+                "○ Launch AmneziaVPN" if en else "○ Запустите AmneziaVPN"
             )
             self._ext_vpn_badge.setStyleSheet(
                 f"background-color: {p.warning_bg}; color: {p.warning}; "

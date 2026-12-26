@@ -638,6 +638,10 @@ def generate_mihomo_config(
         "rules": rules,
     }
 
+    if allow_lan:
+        lan_token = (api_secret or "kotawg-lan-auth")[:24]
+        cfg["authentication"] = [f"kotawg:{lan_token}"]
+
     if physical_interface:
         cfg["interface-name"] = physical_interface
 

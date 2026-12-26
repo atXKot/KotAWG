@@ -2,19 +2,16 @@
 
 from __future__ import annotations
 
-import json
 import math
 import os
 import subprocess
 import sys
-import tempfile
+from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, QUrl
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
-    QFont,
-    QFontMetrics,
     QIcon,
     QLinearGradient,
     QPainter,
@@ -60,9 +57,6 @@ def _load_mascot_pixmap() -> QPixmap:
 
 def _load_qr_pixmap() -> QPixmap:
     """Load the CloudTips QR code pixmap from bundled/local assets/."""
-    import sys
-    from pathlib import Path
-
     bases = []
     if getattr(sys, "_MEIPASS", None):
         bases.append(Path(sys._MEIPASS))
@@ -630,7 +624,8 @@ class AboutPage(QWidget):
         self._thanks_link_lbl = QLabel()
         self._thanks_link_lbl.setTextFormat(Qt.TextFormat.RichText)
         self._thanks_link_lbl.setWordWrap(True)
-        self._thanks_link_lbl.setOpenExternalLinks(True)
+        self._thanks_link_lbl.setOpenExternalLinks(False)
+        self._thanks_link_lbl.linkActivated.connect(_open_external_url)
         self._thanks_link_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._thanks_link_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
         thanks_layout.addWidget(self._thanks_link_lbl)

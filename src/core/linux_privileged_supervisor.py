@@ -54,11 +54,99 @@ def _validate_safe_session_path(raw_path: str, expected_name: str, must_exist: b
     resolved = p.resolve(strict=must_exist)
     if expected_name and resolved.name != expected_name:
         raise PermissionError(f"Ожидалось имя файла/каталога {expected_name}, получено {resolved.name}")
-    for forbidden in ("/etc", "/boot", "/proc", "/sys", "/usr", "/bin", "/sbin", "/lib", "/lib64"):
+    for forbidden in (
+        "/etc",
+        "/boot",
+        "/proc",
+        "/sys",
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/lib",
+        "/lib64",
+        "/var",
+        "/root",
+        "/opt",
+        "/run",
+        "/dev",
+    ):
         fp = Path(forbidden).resolve(strict=False)
         if resolved == fp or fp in resolved.parents:
             raise PermissionError(f"Запрещённый системный путь: {resolved}")
     return resolved
+
+
+_FORBIDDEN_ROOT_YAML_KEYS = frozenset({
+    "listeners",
+    "redir-port",
+    "tproxy-port",
+    "port",
+    "socks-port",
+    "external-ui",
+    "external-ui-url",
+    "external-ui-name",
+    "proxy-providers",
+    "rule-providers",
+    "script",
+    "ebpf",
+    "external-controller-unix",
+    "external-controller-tls",
+    "external-controller-pipe",
+})
+
+
+def _validate_runtime_yaml_for_root(config_path: Path, expected_tun: str, expected_api_port: int) -> None:
+    """Validate runtime_config.yaml before launching Mihomo as root (prevents LAN hijack / port <1024 / RCE features)."""
+    import yaml
+
+    raw_bytes = config_path.read_bytes()
+    if len(raw_bytes) > 512 * 1024:
+        raise PermissionError("runtime_config.yaml превышает допустимый размер (512 КБ).")
+    parsed = yaml.safe_load(raw_bytes.decode("utf-8", errors="strict"))
+    if not isinstance(parsed, dict):
+        raise PermissionError("runtime_config.yaml должен быть YAML-объектом.")
+    for key in _FORBIDDEN_ROOT_YAML_KEYS:
+        if key in parsed:
+            raise PermissionError(f"Запрещённая директива в root-конфиге Mihomo: {key}")
+
+    allow_lan = bool(parsed.get("allow-lan", False))
+    bind_addr = str(parsed.get("bind-address", "127.0.0.1")).strip()
+    if allow_lan:
+        auth = parsed.get("authentication")
+        if not isinstance(auth, list) or not any(isinstance(x, str) and ":" in x for x in auth):
+            raise PermissionError("allow-lan требует непустую секцию authentication.")
+    elif bind_addr not in ("127.0.0.1", "localhost"):
+        raise PermissionError(f"Запрещённый bind-address в root-конфиге: {bind_addr}")
+
+    mixed_port = parsed.get("mixed-port")
+    if not isinstance(mixed_port, int) or not (1024 <= mixed_port <= 65535):
+        raise PermissionError(f"Некорректный mixed-port: {mixed_port!r}")
+
+    ext_ctrl = str(parsed.get("external-controller") or "").strip()
+    if ext_ctrl != f"127.0.0.1:{expected_api_port}":
+        raise PermissionError(f"Некорректный external-controller: {ext_ctrl!r}")
+
+    secret = str(parsed.get("secret") or "").strip()
+    if len(secret) < 16:
+        raise PermissionError("Секрет API в runtime_config.yaml отсутствует или слишком короткий.")
+
+    tun = parsed.get("tun")
+    if isinstance(tun, dict):
+        tun_dev = str(tun.get("device") or "").strip()
+        if tun_dev and tun_dev != expected_tun:
+            raise PermissionError(f"Несоответствие TUN device в YAML ({tun_dev}) и IPC ({expected_tun}).")
+
+    dns = parsed.get("dns")
+    if isinstance(dns, dict) and dns.get("listen"):
+        listen_s = str(dns["listen"]).strip()
+        if not listen_s.startswith("127.0.0.1:"):
+            raise PermissionError(f"Запрещённый dns.listen: {listen_s}")
+        try:
+            dns_port = int(listen_s.rsplit(":", 1)[1])
+        except ValueError as exc:
+            raise PermissionError(f"Некорректный порт dns.listen: {listen_s}") from exc
+        if not (1024 <= dns_port <= 65535):
+            raise PermissionError(f"Порт dns.listen вне безопасного диапазона: {dns_port}")
 
 
 def _open_log_nofollow(log_file: Path):
@@ -179,6 +267,7 @@ class _ManagedMihomoSession:
             api_port = int(session.get("api_port") or 9090)
             if not (1024 <= api_port <= 65535):
                 raise ValueError(f"Некорректный порт API: {api_port}")
+            _validate_runtime_yaml_for_root(config_path, expected_tun=self._tun_device, expected_api_port=api_port)
             self._api_port = api_port
             self._api_secret = str(session.get("api_secret") or "")
             self._route_params = dict(session.get("route_params") or {})
@@ -254,18 +343,18 @@ class _ManagedMihomoSession:
                     smhnr_dns_shield=bool(rp.get("smhnr_dns_shield", True)),
                     enforce_strong_host=bool(rp.get("enforce_strong_host", True)),
                     tun_dns_ip=str(rp.get("tun_dns_ip") or "198.19.0.2"),
+                    fake_ip_cidr=str(rp.get("fake_ip_cidr") or "198.19.0.0/16"),
                 )
 
                 if self._watchdog_stop is not None:
                     self._watchdog_stop.set()
                 session_stop_evt = threading.Event()
                 self._watchdog_stop = session_stop_evt
-                if self._parent_pid > 1:
-                    threading.Thread(
-                        target=self._watchdog_loop,
-                        args=(self._parent_pid, session_stop_evt),
-                        daemon=True,
-                    ).start()
+                threading.Thread(
+                    target=self._watchdog_loop,
+                    args=(self._parent_pid, session_stop_evt),
+                    daemon=True,
+                ).start()
 
                 return {"ok": True, "mihomo_pid": self._proc.pid, "route_ok": ok_m, "route_msg": msg_m}
             except Exception as exc:
@@ -300,6 +389,7 @@ class _ManagedMihomoSession:
                 smhnr_dns_shield=bool(rp.get("smhnr_dns_shield", True)),
                 enforce_strong_host=bool(rp.get("enforce_strong_host", True)),
                 tun_dns_ip=str(rp.get("tun_dns_ip") or "198.19.0.2"),
+                fake_ip_cidr=str(rp.get("fake_ip_cidr") or "198.19.0.0/16"),
             )
             return {"ok": True, "route_ok": ok_r, "route_msg": msg_r}
 
@@ -378,7 +468,10 @@ class _ManagedMihomoSession:
 
     def _watchdog_loop(self, watched_pid: int, stop_evt: threading.Event) -> None:
         while not stop_evt.wait(2.0):
-            if not _is_pid_alive(watched_pid):
+            if watched_pid > 1 and not _is_pid_alive(watched_pid):
+                self.stop()
+                return
+            if not self.is_running:
                 self.stop()
                 return
 
@@ -411,7 +504,7 @@ def is_helper_daemon_available() -> bool:
 
 
 def _verify_peer_client(conn: socket.socket) -> bool:
-    """Verify connecting Unix socket peer is /opt/KotAWG/KotAWG via Linux SO_PEERCRED."""
+    """Strictly verify connecting Unix socket peer is root-owned /opt/KotAWG/KotAWG via Linux SO_PEERCRED (fail-closed)."""
     if not sys.platform.startswith("linux") or not getattr(sys, "frozen", False):
         return True
     try:
@@ -423,9 +516,14 @@ def _verify_peer_client(conn: socket.socket) -> bool:
         if peer_pid <= 1:
             return False
         exe_path = os.path.realpath(f"/proc/{peer_pid}/exe")
-        return exe_path == "/opt/KotAWG/KotAWG" or Path(exe_path).name == "KotAWG"
-    except Exception:
+        if exe_path != "/opt/KotAWG/KotAWG":
+            return False
+        st = os.stat(exe_path)
+        if st.st_uid != 0 or (st.st_mode & 0o022):
+            return False
         return True
+    except Exception:
+        return False
 
 
 def _install_core_as_root(repo: str = "") -> dict[str, Any]:
@@ -550,6 +648,7 @@ def run_daemon() -> int:
     sel = selectors.DefaultSelector()
     sel.register(server, selectors.EVENT_READ, data="accept")
     sel.register(wake_r, selectors.EVENT_READ, data="wake")
+    conn_sem = threading.BoundedSemaphore(16)
     print(f"KotAWG Linux helper daemon listening on {HELPER_SOCKET_PATH} (pid={os.getpid()})", flush=True)
 
     try:
@@ -570,36 +669,51 @@ def run_daemon() -> int:
                         conn, _ = server.accept()
                     except OSError:
                         continue
+                    if not conn_sem.acquire(blocking=False):
+                        try:
+                            conn.settimeout(1.0)
+                            conn.sendall((json.dumps({"ok": False, "error": "Daemon busy."}) + "\n").encode("utf-8"))
+                        except OSError:
+                            pass
+                        finally:
+                            try:
+                                conn.close()
+                            except OSError:
+                                pass
+                        continue
 
                     def _handle_conn(client_conn: socket.socket) -> None:
-                        with client_conn:
-                            client_conn.settimeout(5.0)
-                            try:
-                                req = _recv_json_line(client_conn)
-                                if not req:
-                                    return
-                                action = str(req.get("action") or "").upper()
-                                if action == "PING":
-                                    resp: dict[str, Any] = {"ok": True, "running": manager.is_running}
-                                elif not _verify_peer_client(client_conn):
-                                    resp = {"ok": False, "error": "Unauthorized IPC peer."}
-                                elif action == "START":
-                                    resp = manager.start(dict(req.get("session") or {}))
-                                elif action == "RELOAD_ROUTES":
-                                    resp = manager.reload_routes(dict(req.get("route_params") or {}))
-                                elif action == "STOP":
-                                    manager.request_cancel_start()
-                                    resp = manager.stop(data_dir=str(req.get("data_dir") or ""))
-                                elif action == "INSTALL_CORE":
-                                    resp = _install_core_as_root(str(req.get("repo") or ""))
-                                else:
-                                    resp = {"ok": False, "error": f"Unknown action: {action}"}
-                                client_conn.sendall((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
-                            except Exception as exc:
+                        try:
+                            with client_conn:
+                                client_conn.settimeout(5.0)
                                 try:
-                                    client_conn.sendall((json.dumps({"ok": False, "error": str(exc)}) + "\n").encode("utf-8"))
-                                except OSError:
-                                    pass
+                                    req = _recv_json_line(client_conn)
+                                    if not req:
+                                        return
+                                    action = str(req.get("action") or "").upper()
+                                    if action == "PING":
+                                        resp: dict[str, Any] = {"ok": True, "running": manager.is_running}
+                                    elif not _verify_peer_client(client_conn):
+                                        resp = {"ok": False, "error": "Unauthorized IPC peer."}
+                                    elif action == "START":
+                                        resp = manager.start(dict(req.get("session") or {}))
+                                    elif action == "RELOAD_ROUTES":
+                                        resp = manager.reload_routes(dict(req.get("route_params") or {}))
+                                    elif action == "STOP":
+                                        manager.request_cancel_start()
+                                        resp = manager.stop(data_dir=str(req.get("data_dir") or ""))
+                                    elif action == "INSTALL_CORE":
+                                        resp = _install_core_as_root(str(req.get("repo") or ""))
+                                    else:
+                                        resp = {"ok": False, "error": f"Unknown action: {action}"}
+                                    client_conn.sendall((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
+                                except Exception as exc:
+                                    try:
+                                        client_conn.sendall((json.dumps({"ok": False, "error": str(exc)}) + "\n").encode("utf-8"))
+                                    except OSError:
+                                        pass
+                        finally:
+                            conn_sem.release()
 
                     threading.Thread(target=_handle_conn, args=(conn,), daemon=True).start()
     finally:

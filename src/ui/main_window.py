@@ -5,14 +5,13 @@ from __future__ import annotations
 import copy
 import logging
 import re
-import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
-from PySide6.QtCore import QPointF, QSize, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QCloseEvent, QColor, QDesktopServices, QFont, QIcon, QPainter, QPen, QPixmap, QResizeEvent
+from PySide6.QtCore import QPointF, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QCloseEvent, QColor, QFont, QIcon, QPainter, QPen, QPixmap, QResizeEvent
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -23,7 +22,6 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
-    QProgressDialog,
     QPushButton,
     QStackedWidget,
     QSystemTrayIcon,
@@ -33,6 +31,13 @@ from PySide6.QtWidgets import (
 
 from config_builder.generator import generate_mihomo_config
 from config_builder.models import AppConfig, RoutingMode, StreamType
+from core.app_updater import (
+    APP_UPDATE_CHECK_INTERVAL_SEC,
+    AppReleaseInfo,
+    AppUpdateCheckWorker,
+    AppUpdateDownloadWorker,
+    launch_downloaded_installer,
+)
 from core.engine import GatewayEngine, GatewayState
 from core.state_store import StateStore
 from core.traffic_stats import TrafficStatsStore
@@ -43,6 +48,7 @@ from core.updater import (
     GeodataUpdateWorker,
     get_geodata_status,
 )
+from version import APP_VERSION
 from core.ws_streams import (
     ConnectionsTelemetryWorker,
     CoreLogWorker,
@@ -50,10 +56,7 @@ from core.ws_streams import (
     LatencyProbeWorker,
     StreamTrafficSnapshot,
 )
-from network.interface_detector import (
-    NetworkAdapterInfo,
-    detect_external_vpn_host_routes,
-)
+from network.interface_detector import NetworkAdapterInfo
 from ui.pages.about_page import AboutPage
 from ui.pages.dashboard_page import DashboardPage
 from ui.pages.diagnostics_page import DiagnosticsPage
@@ -61,9 +64,10 @@ from ui.pages.routing_page import RoutingPage
 from ui.theme import AmbientGlowShell, ThemePalette, build_app_icon, build_qt_palette, build_stylesheet, resolve_palette
 from ui.tray import KotAWGTray
 from utils.i18n import get_language, set_language, tr
-from utils.privileges import is_admin, relaunch_as_admin
+from utils.privileges import relaunch_as_admin
 
 logger = logging.getLogger("netgate.main_window")
+_DETACHED_SHUTDOWN_THREADS: list[QThread] = []
 
 
 class EnvRefreshWorker(QThread):
@@ -181,41 +185,6 @@ class _MacWakeRecoveryWorker(QThread):
             self.ready_to_restart.emit(False)
 
 
-class RouteResetWorker(QThread):
-    """Closes active Mihomo connections, flushes Fake-IP & OS DNS caches off the GUI thread."""
-
-    finished_reset = Signal(bool, str)
-
-    def __init__(self, engine: GatewayEngine, running: bool, parent=None) -> None:
-        super().__init__(parent)
-        self._engine = engine
-        self._running = running
-
-    def run(self) -> None:
-        try:
-            if self._running:
-                self._engine.api_client.close_all_connections(timeout=1.5)
-                self._engine.api_client.flush_fakeip_cache(timeout=1.5)
-            if sys.platform == "win32":
-                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                subprocess.run(
-                    ["ipconfig", "/flushdns"],
-                    capture_output=True,
-                    creationflags=flags,
-                    timeout=5,
-                )
-            elif sys.platform == "darwin":
-                subprocess.run(["dscacheutil", "-flushcache"], capture_output=True, timeout=5)
-            elif sys.platform.startswith("linux"):
-                try:
-                    subprocess.run(["resolvectl", "flush-caches"], capture_output=True, timeout=5)
-                except FileNotFoundError:
-                    pass
-            self.finished_reset.emit(True, "Соединения, кэш Fake-IP и DNS-кэш ОС сброшены.")
-        except Exception as exc:
-            self.finished_reset.emit(False, str(exc))
-
-
 class ConfigPreviewDialog(QDialog):
     """Modal viewer displaying the generated loop-safe runtime_config.yaml."""
 
@@ -257,9 +226,16 @@ class MainWindow(QMainWindow):
     """Primary desktop window for KotAWG Windows 11 Split-Tunnel Gateway."""
 
     engine_log_signal = Signal(str, str)
+    engine_crashed_signal = Signal(str)
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        release_instance_cb: Optional[Callable[[], None]] = None,
+        reacquire_instance_cb: Optional[Callable[[], None]] = None,
+    ) -> None:
         super().__init__()
+        self._release_instance_cb = release_instance_cb
+        self._reacquire_instance_cb = reacquire_instance_cb
         self.setWindowTitle("KotAWG")
         self.resize(1120, 790)
         self.setMinimumSize(560, 520)
@@ -289,8 +265,12 @@ class MainWindow(QMainWindow):
         self._detected_external_vpn: Optional[NetworkAdapterInfo] = None
         self._cached_env: dict[str, object] = {}
 
-        self._engine = GatewayEngine(log_callback=self._threadsafe_engine_log)
+        self._engine = GatewayEngine(
+            log_callback=self._threadsafe_engine_log,
+            crash_callback=self._threadsafe_engine_crash,
+        )
         self.engine_log_signal.connect(self._on_log_message)
+        self.engine_crashed_signal.connect(self._on_engine_crashed)
 
         self._action_worker: Optional[GatewayActionWorker] = None
         self._stop_worker: Optional[GatewayActionWorker] = None
@@ -301,7 +281,10 @@ class MainWindow(QMainWindow):
         self._core_check_is_auto: bool = False
         self._core_dl_worker: Optional[CoreDownloadWorker] = None
         self._core_install_worker: Optional[CoreInstallWorker] = None
-        self._route_reset_worker: Optional[RouteResetWorker] = None
+        self._app_check_worker: Optional[AppUpdateCheckWorker] = None
+        self._app_check_is_auto: bool = False
+        self._app_dl_worker: Optional[AppUpdateDownloadWorker] = None
+        self._latest_app_release: Optional[AppReleaseInfo] = None
         self._retiring_workers: set[QThread] = set()
         self._pending_core_swap: Optional[tuple[str, Path, bool]] = None
         self._conn_worker: Optional[ConnectionsTelemetryWorker] = None
@@ -327,8 +310,58 @@ class MainWindow(QMainWindow):
         self._geo_auto_update_timer.start()
         QTimer.singleShot(8500, self._maybe_auto_update_geodata)
 
+        self._app_auto_check_timer = QTimer(self)
+        self._app_auto_check_timer.setInterval(24 * 60 * 60 * 1000)
+        self._app_auto_check_timer.timeout.connect(lambda: self._maybe_auto_check_app_update(force=True))
+        self._app_auto_check_timer.start()
+        QTimer.singleShot(6500, self._maybe_auto_check_app_update)
+
     def _threadsafe_engine_log(self, level: str, message: str) -> None:
         self.engine_log_signal.emit(level, message)
+
+    def _threadsafe_engine_crash(self, message: str) -> None:
+        self.engine_crashed_signal.emit(message)
+
+    def _on_engine_crashed(self, message: str) -> None:
+        if self._shutdown_done:
+            return
+        if hasattr(self, "_mac_sleep_watch_timer"):
+            self._mac_sleep_watch_timer.stop()
+        self._stop_telemetry_workers(blocking=False)
+        self._set_ui_state(GatewayState.ERROR, message)
+        self._refresh_environment_async(force_refresh=True)
+        en = get_language() == "en"
+        if hasattr(self, "_tray") and self._tray is not None and not self.isVisible():
+            self._tray.showMessage(
+                "KotAWG",
+                message,
+                QSystemTrayIcon.MessageIcon.Warning,
+                5000,
+            )
+        elif self.isVisible():
+            QMessageBox.warning(
+                self,
+                "Mihomo Core Stopped Unexpectedly" if en else "Аварийная остановка ядра Mihomo",
+                message,
+            )
+
+    def _on_controller_lost(self) -> None:
+        if self._shutdown_done or self._engine.state != GatewayState.RUNNING:
+            return
+        if (self._stop_worker is not None and self._stop_worker.isRunning()) or (
+            self._action_worker is not None and self._action_worker.isRunning()
+        ):
+            return
+        if self._wake_worker is not None and self._wake_worker.isRunning():
+            return
+        # In daemon/supervisor mode, Mihomo is owned by a separate root process; if its controller
+        # vanishes for 3 consecutive reconnect attempts, trigger stop() to restore routes & DNS.
+        if getattr(self._engine, "_using_daemon", False) or getattr(self._engine, "_using_supervisor", False):
+            self._diagnostics_page.append_log(
+                "ERROR",
+                "Потеряна связь с контроллером Mihomo — выполняю аварийную остановку шлюза и откат маршрутов/DNS.",
+            )
+            self._stop_gateway()
 
     def _build_ui(self) -> None:
         self._shell_widget = AmbientGlowShell(self._palette, self)
@@ -445,6 +478,7 @@ class MainWindow(QMainWindow):
         self._dashboard_page.update_geodata_requested.connect(self._on_update_geodata_requested)
         self._dashboard_page.geodata_urls_changed.connect(self._on_geodata_urls_changed)
         self._dashboard_page.update_core_requested.connect(self._on_check_core_requested)
+        self._dashboard_page.update_app_requested.connect(self._on_check_app_update_requested)
         self._dashboard_page.stats_period_changed.connect(self._refresh_traffic_stats_ui)
         self._dashboard_page.stats_reset_requested.connect(self._on_reset_traffic_stats)
 
@@ -692,7 +726,7 @@ class MainWindow(QMainWindow):
         worker = EnvRefreshWorker(self._engine, self._config, force_refresh=force_refresh, parent=self)
         worker.env_ready.connect(self._apply_environment_snapshot)
         worker.finished.connect(worker.deleteLater)
-        worker.finished.connect(lambda: setattr(self, "_env_worker", None))
+        worker.finished.connect(lambda w=worker: self._clear_worker("_env_worker", w))
         self._env_worker = worker
         worker.start()
 
@@ -778,7 +812,8 @@ class MainWindow(QMainWindow):
         if not force:
             if time.time() - self._config.last_geo_check_ts < 24 * 3600:
                 return
-            geo_stat = get_geodata_status(self._engine.home_dir)
+            cached_geo = self._cached_env.get("geodata_status")
+            geo_stat = cached_geo if isinstance(cached_geo, dict) else get_geodata_status(self._engine.home_dir)
             geoip_path = str((geo_stat.get("geoip") or {}).get("path") or "")
             geosite_path = str((geo_stat.get("geosite") or {}).get("path") or "")
             if geoip_path and geosite_path:
@@ -813,7 +848,7 @@ class MainWindow(QMainWindow):
         worker.progress.connect(lambda msg: self._dashboard_page.set_geodata_status(msg, busy=True))
         worker.finished_update.connect(self._on_geodata_update_finished)
         worker.finished.connect(worker.deleteLater)
-        worker.finished.connect(lambda: setattr(self, "_geo_worker", None))
+        worker.finished.connect(lambda w=worker: self._clear_worker("_geo_worker", w))
         self._geo_worker = worker
         worker.start()
 
@@ -843,7 +878,7 @@ class MainWindow(QMainWindow):
         worker = CoreCheckWorker(local_version=local_ver, check_github=True, parent=self)
         worker.finished_check.connect(self._on_core_check_finished)
         worker.finished.connect(worker.deleteLater)
-        worker.finished.connect(lambda: setattr(self, "_core_check_worker", None))
+        worker.finished.connect(lambda w=worker: self._clear_worker("_core_check_worker", w))
         self._core_check_worker = worker
         worker.start()
 
@@ -856,7 +891,7 @@ class MainWindow(QMainWindow):
         worker = CoreCheckWorker(local_version=local_ver, check_github=True, parent=self)
         worker.finished_check.connect(self._on_core_check_finished)
         worker.finished.connect(worker.deleteLater)
-        worker.finished.connect(lambda: setattr(self, "_core_check_worker", None))
+        worker.finished.connect(lambda w=worker: self._clear_worker("_core_check_worker", w))
         self._core_check_worker = worker
         worker.start()
 
@@ -931,7 +966,7 @@ class MainWindow(QMainWindow):
         worker.progress.connect(lambda msg: self._dashboard_page.set_core_status(msg, busy=True))
         worker.ready_to_install.connect(self._on_core_download_ready)
         worker.finished.connect(worker.deleteLater)
-        worker.finished.connect(lambda: setattr(self, "_core_dl_worker", None))
+        worker.finished.connect(lambda w=worker: self._clear_worker("_core_dl_worker", w))
         self._core_dl_worker = worker
         worker.start()
 
@@ -962,7 +997,7 @@ class MainWindow(QMainWindow):
         )
         worker.finished_install.connect(self._on_core_install_finished)
         worker.finished.connect(worker.deleteLater)
-        worker.finished.connect(lambda: setattr(self, "_core_install_worker", None))
+        worker.finished.connect(lambda w=worker: self._clear_worker("_core_install_worker", w))
         self._core_install_worker = worker
         worker.start()
 
@@ -1001,6 +1036,172 @@ class MainWindow(QMainWindow):
                 err,
             )
 
+    def _maybe_auto_check_app_update(self, force: bool = False) -> None:
+        if not force and (time.time() - float(self._config.last_app_update_check_ts or 0.0) < APP_UPDATE_CHECK_INTERVAL_SEC):
+            return
+        if self._app_check_worker is not None and self._app_check_worker.isRunning():
+            return
+        if self._app_dl_worker is not None and self._app_dl_worker.isRunning():
+            return
+        self._app_check_is_auto = True
+        worker = AppUpdateCheckWorker(current_version=APP_VERSION, manual=False, parent=self)
+        worker.finished_check.connect(self._on_app_update_check_finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.finished.connect(lambda w=worker: self._clear_worker("_app_check_worker", w))
+        self._app_check_worker = worker
+        worker.start()
+
+    def _on_check_app_update_requested(self) -> None:
+        if self._app_check_worker is not None and self._app_check_worker.isRunning():
+            return
+        if self._app_dl_worker is not None and self._app_dl_worker.isRunning():
+            return
+        en = get_language() == "en"
+        self._app_check_is_auto = False
+        self._dashboard_page.set_app_update_status(
+            "Checking GitHub Releases..." if en else "Проверка релизов на GitHub...",
+            busy=True,
+        )
+        worker = AppUpdateCheckWorker(current_version=APP_VERSION, manual=True, parent=self)
+        worker.finished_check.connect(self._on_app_update_check_finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.finished.connect(lambda w=worker: self._clear_worker("_app_check_worker", w))
+        self._app_check_worker = worker
+        worker.start()
+
+    def _on_app_update_check_finished(
+        self,
+        ok: bool,
+        has_update: bool,
+        latest_tag: str,
+        release_info: object,
+        message: str,
+    ) -> None:
+        is_auto = self._app_check_is_auto
+        self._app_check_is_auto = False
+        if ok:
+            self._config.last_app_update_check_ts = time.time()
+            self._store.save(self._config)
+        elif is_auto:
+            return
+
+        en = get_language() == "en"
+        if not ok:
+            self._dashboard_page.set_app_update_status(message, busy=False)
+            self._diagnostics_page.append_log("WARNING", message)
+            return
+
+        rel = release_info if isinstance(release_info, AppReleaseInfo) else None
+        self._latest_app_release = rel
+
+        if has_update and rel is not None:
+            status_txt = (
+                f"Update available: {latest_tag}"
+                if en
+                else f"Доступно обновление: {latest_tag}"
+            )
+            self._dashboard_page.set_app_update_status(status_txt, busy=False)
+            self._diagnostics_page.append_log("INFO", status_txt)
+            if is_auto and self._config.dismissed_app_update_tag == latest_tag:
+                return
+            if is_auto and not self.isVisible():
+                if hasattr(self, "_tray") and self._tray is not None:
+                    self._tray.showMessage(
+                        "KotAWG",
+                        status_txt,
+                        QSystemTrayIcon.MessageIcon.Information,
+                        5000,
+                    )
+                return
+            title = "KotAWG Update" if en else "Обновление KotAWG"
+            text = (
+                f"A new stable KotAWG release is available: v{APP_VERSION} → {latest_tag}.\n\n"
+                "Download and install now? Your settings and routing lists will be preserved."
+                if en
+                else f"Доступен новый стабильный релиз KotAWG: v{APP_VERSION} → {latest_tag}.\n\n"
+                "Скачать и установить обновление сейчас? Все ваши настройки и списки маршрутов сохранятся."
+            )
+            reply = QMessageBox.question(
+                self,
+                title,
+                text,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if reply == QMessageBox.StandardButton.Yes:
+                self._start_app_update_download(rel)
+            elif is_auto:
+                self._config.dismissed_app_update_tag = latest_tag
+                self._store.save(self._config)
+        else:
+            up_to_date_txt = "Up to date" if en else "Версия актуальна"
+            self._dashboard_page.set_app_update_status(up_to_date_txt, busy=False)
+            self._diagnostics_page.append_log("INFO", f"KotAWG v{APP_VERSION}: {up_to_date_txt}.")
+
+    def _start_app_update_download(self, rel: AppReleaseInfo) -> None:
+        if self._app_dl_worker is not None and self._app_dl_worker.isRunning():
+            return
+        en = get_language() == "en"
+        self._dashboard_page.set_app_update_status(
+            f"Downloading KotAWG {rel.tag}..." if en else f"Загрузка KotAWG {rel.tag} с GitHub...",
+            busy=True,
+        )
+        self._diagnostics_page.append_log("INFO", f"Начата загрузка обновления KotAWG {rel.tag}...")
+        worker = AppUpdateDownloadWorker(rel, parent=self)
+        worker.progress.connect(lambda msg: self._dashboard_page.set_app_update_status(msg, busy=True))
+        worker.finished_download.connect(self._on_app_update_download_finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.finished.connect(lambda w=worker: self._clear_worker("_app_dl_worker", w))
+        self._app_dl_worker = worker
+        worker.start()
+
+    def _on_app_update_download_finished(self, ok: bool, installer_path: str, tag: str, message: str) -> None:
+        en = get_language() == "en"
+        if not ok or not installer_path:
+            self._dashboard_page.set_app_update_status(message, busy=False)
+            self._diagnostics_page.append_log("ERROR", message)
+            QMessageBox.warning(
+                self,
+                "KotAWG Update" if en else "Обновление KotAWG",
+                message,
+            )
+            return
+
+        inst_path = Path(installer_path)
+        if not inst_path.is_file():
+            err = (
+                f"Installer file not found: {inst_path}"
+                if en
+                else f"Файл установщика не найден: {inst_path}"
+            )
+            self._dashboard_page.set_app_update_status(err, busy=False)
+            self._diagnostics_page.append_log("ERROR", err)
+            QMessageBox.critical(self, "KotAWG Update" if en else "Обновление KotAWG", err)
+            return
+
+        self._dashboard_page.set_app_update_status(
+            f"Launching installer {tag}..." if en else f"Запуск установщика KotAWG {tag}...",
+            busy=True,
+        )
+        self._diagnostics_page.append_log("INFO", f"{message} Запускаю установщик...")
+        try:
+            self.shutdown_synchronously()
+            launch_downloaded_installer(inst_path)
+            self._force_quit = True
+            QApplication.quit()
+        except Exception as exc:
+            err = (
+                f"Failed to launch installer: {exc}\n\nFile saved at: {inst_path}"
+                if en
+                else f"Не удалось запустить установщик: {exc}\n\nФайл сохранён по пути: {inst_path}"
+            )
+            self._dashboard_page.set_app_update_status(err, busy=False)
+            self._diagnostics_page.append_log("ERROR", err)
+            QMessageBox.critical(self, "KotAWG Update" if en else "Обновление KotAWG", err)
+            # Never leave a zombie UI after shutdown_synchronously() tore down watchers & timers
+            self._force_quit = True
+            QApplication.quit()
+
     def _on_interface_changed(self, iface_name: str) -> None:
         self._config.selected_interface = iface_name
         self._store.save(self._config)
@@ -1026,9 +1227,19 @@ class MainWindow(QMainWindow):
             self._hot_reload_gateway()
 
     def _on_elevate_requested(self) -> None:
+        if self._release_instance_cb is not None:
+            try:
+                self._release_instance_cb()
+            except Exception:
+                pass
         if relaunch_as_admin():
             self._quit_cleanly()
         else:
+            if self._reacquire_instance_cb is not None:
+                try:
+                    self._reacquire_instance_cb()
+                except Exception:
+                    pass
             QMessageBox.warning(
                 self,
                 "Права администратора",
@@ -1036,6 +1247,14 @@ class MainWindow(QMainWindow):
             )
 
     def _toggle_gateway(self) -> None:
+        if self._wake_worker is not None and self._wake_worker.isRunning():
+            self._wake_worker.cancel()
+            self._user_stopped_manually = True
+            self._set_ui_state(
+                GatewayState.STOPPED,
+                "Wake recovery cancelled." if get_language() == "en" else "Перезапуск после сна отменён.",
+            )
+            return
         # STOP ALWAYS WINS: never silently ignore a user's Stop click even if a reload/start is in flight!
         if self._engine.state in (GatewayState.RUNNING, GatewayState.STARTING):
             self._user_stopped_manually = True
@@ -1052,6 +1271,24 @@ class MainWindow(QMainWindow):
             return
         if self._stop_worker is not None and self._stop_worker.isRunning():
             return
+        if self._config.routing_mode != RoutingMode.ALL_DIRECT:
+            from network.amnezia_guard import is_amnezia_process_running
+
+            if not is_amnezia_process_running(force_refresh=True):
+                en = get_language() == "en"
+                msg = (
+                    "Launch AmneziaVPN — the gateway does not work without it."
+                    if en
+                    else "Запустите AmneziaVPN — без неё шлюз не работает."
+                )
+                self._diagnostics_page.append_log("WARNING", msg)
+                self._set_ui_state(GatewayState.STOPPED, msg)
+                QMessageBox.information(
+                    self,
+                    "AmneziaVPN Required" if en else "Требуется AmneziaVPN",
+                    msg,
+                )
+                return
         cur_mtu = self._dashboard_page.current_mtu()
         if cur_mtu != self._config.tun_mtu:
             self._config.tun_mtu = cur_mtu
@@ -1275,6 +1512,7 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         self._conn_worker.snapshot_ready.connect(self._on_telemetry_snapshot)
+        self._conn_worker.controller_lost.connect(self._on_controller_lost)
         self._conn_worker.start()
 
         # Start WS /logs ONLY when user explicitly unpaused log recording (0% CPU when paused!)
@@ -1327,6 +1565,10 @@ class MainWindow(QMainWindow):
                 self._conn_worker.snapshot_ready.disconnect()
             except Exception:
                 pass
+            try:
+                self._conn_worker.controller_lost.disconnect()
+            except Exception:
+                pass
         self._stop_log_worker(blocking=blocking)
         if self._latency_worker is not None:
             try:
@@ -1355,7 +1597,10 @@ class MainWindow(QMainWindow):
 
     def _get_current_yaml_text(self) -> str:
         if self._engine.state == GatewayState.RUNNING and self._engine.last_config_result is not None:
-            return self._engine.last_config_result.yaml_text
+            raw_yaml = self._engine.last_config_result.yaml_text
+            raw_yaml = re.sub(r"(?m)^secret:\s*.*$", "secret: '<SESSION_SECRET>'", raw_yaml)
+            raw_yaml = re.sub(r"(?m)^(\s*-\s*)['\"]?kotawg:[^\s'\"#]+['\"]?", r"\1kotawg:<SESSION_SECRET>", raw_yaml)
+            return raw_yaml
         env = self._cached_env
         detected = env.get("physical_adapter")
         active_ext = env.get("active_external_vpn")
@@ -1534,23 +1779,43 @@ class MainWindow(QMainWindow):
             return
         self._shutdown_done = True
         self._reload_pending = False
+        # Stop all periodic & recovery timers immediately so nothing restarts during shutdown
+        for timer_attr in (
+            "_core_auto_check_timer",
+            "_geo_auto_update_timer",
+            "_app_auto_check_timer",
+            "_net_recovery_timer",
+            "_mac_sleep_watch_timer",
+        ):
+            t = getattr(self, timer_attr, None)
+            if t is not None:
+                try:
+                    t.stop()
+                except Exception:
+                    pass
         # Cancel any in-flight engine startup/reload and unblock HTTP clients FIRST
         self._engine._stop_event.set()
         self._engine.api_client.close()
-        if self._vpn_watcher is not None:
-            self._vpn_watcher.stop()
-            self._vpn_watcher.wait(1500)
-            self._vpn_watcher = None
+        vpn_watcher = self._vpn_watcher
+        self._vpn_watcher = None
+        if vpn_watcher is not None:
+            vpn_watcher.stop()
+            vpn_watcher.wait(1500)
         self._stop_telemetry_workers(blocking=True)
         if self._wake_worker is not None and self._wake_worker.isRunning():
             self._wake_worker.cancel()
-        if hasattr(self, "_mac_sleep_watch_timer"):
-            self._mac_sleep_watch_timer.stop()
-        for w in (self._geo_worker, self._core_dl_worker):
+        for w in (
+            self._geo_worker,
+            self._core_check_worker,
+            self._core_dl_worker,
+            self._app_check_worker,
+            self._app_dl_worker,
+        ):
             if w is not None and w.isRunning() and hasattr(w, "stop"):
                 w.stop()
         route_w = getattr(self._routing_page, "_route_worker", None)
         all_workers = [
+            vpn_watcher,
             self._env_worker,
             self._action_worker,
             self._stop_worker,
@@ -1559,7 +1824,8 @@ class MainWindow(QMainWindow):
             self._geo_worker,
             self._core_dl_worker,
             self._core_install_worker,
-            self._route_reset_worker,
+            self._app_check_worker,
+            self._app_dl_worker,
             route_w,
             *list(self._retiring_workers),
         ]
@@ -1568,7 +1834,13 @@ class MainWindow(QMainWindow):
                 w.requestInterruption()
         for w in all_workers:
             if w is not None and w.isRunning():
-                w.wait(2500)
+                if not w.wait(2500):
+                    # Detach stubborn OS-blocked worker from MainWindow so Qt never aborts on ~QThread()
+                    try:
+                        w.setParent(None)
+                        _DETACHED_SHUTDOWN_THREADS.append(w)
+                    except Exception:
+                        pass
         self._retiring_workers.clear()
         if self._engine.state in (GatewayState.RUNNING, GatewayState.STARTING, GatewayState.STOPPING):
             self._engine.stop()

@@ -572,12 +572,20 @@ class RoutingPage(QWidget):
         return normalize_process_name(raw)
 
     @staticmethod
-    def _format_list_counts(domains: int, ips: int, invalid: int = 0, en: bool = False) -> str:
+    def _format_list_counts(
+        domains: int,
+        ips: int,
+        invalid: int = 0,
+        en: bool = False,
+        apps: int = 0,
+    ) -> str:
         parts: list[str] = []
         if domains:
             parts.append(f"{domains} domains" if en else f"{domains} домен.")
         if ips:
             parts.append(f"{ips} IP/CIDR" if en else f"{ips} IP/подсетей")
+        if apps:
+            parts.append(f"{apps} apps" if en else f"{apps} прогр.")
         if not parts:
             parts.append("0 entries" if en else "0 записей")
         if invalid:
@@ -650,8 +658,9 @@ class RoutingPage(QWidget):
 
         def _recount() -> None:
             normalized, d_cnt, ip_cnt, inv = parse_routing_list_entries(entries_edit.toPlainText().splitlines())
+            app_cnt = max(0, len(normalized) - d_cnt - ip_cnt)
             over_limit = len(normalized) > MAX_LIST_ENTRIES
-            base_cnt = self._format_list_counts(d_cnt, ip_cnt, len(inv), en=en)
+            base_cnt = self._format_list_counts(d_cnt, ip_cnt, len(inv), en=en, apps=app_cnt)
             stats_lbl.setText(f"{base_cnt} • {len(normalized)} / {MAX_LIST_ENTRIES}")
             if inv or over_limit:
                 stats_lbl.setStyleSheet(
@@ -1049,8 +1058,8 @@ class RoutingPage(QWidget):
             name_lbl.setStyleSheet(f"font-weight: 700; font-size: 14px; color: {name_color}; background: transparent;")
             info_col.addWidget(name_lbl)
 
-            d_cnt, ip_cnt = rlist.counts()
-            stats_lbl = QLabel(self._format_list_counts(d_cnt, ip_cnt, en=en))
+            d_cnt, ip_cnt, app_cnt = rlist.counts_with_apps()
+            stats_lbl = QLabel(self._format_list_counts(d_cnt, ip_cnt, en=en, apps=app_cnt))
             stats_lbl.setStyleSheet(f"font-size: 12px; color: {p.text_muted}; background: transparent;")
             info_col.addWidget(stats_lbl)
             row.addLayout(info_col, 1)

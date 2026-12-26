@@ -63,7 +63,6 @@ _PHYSICAL_IFACE_PREFIXES = (
     "wlan",
     "usb",
     "em",
-    "p",
 )
 
 
@@ -171,7 +170,7 @@ def _is_physical_iface(if_name: str, exclude_tun_name: str) -> bool:
     if _is_excluded_virtual(if_name, exclude_tun_name) or _is_vpn_iface(if_name, exclude_tun_name):
         return False
     low = if_name.lower()
-    if any(low.startswith(pfx) for pfx in _PHYSICAL_IFACE_PREFIXES):
+    if any(low.startswith(pfx) for pfx in _PHYSICAL_IFACE_PREFIXES) or re.match(r"^p\d+p\d+", low):
         return True
     # Check /sys/class/net/<name>/device (present for real PCI/USB NICs on Linux)
     try:
@@ -365,7 +364,11 @@ def detect_active_physical_adapter(
 
 
 def list_external_vpn_adapters(own_tun_name: str = "kotawg0") -> list[NetworkAdapterInfo]:
-    """Return all active external VPN interfaces (AmneziaVPN, AmneziaWG, WireGuard, XRay)."""
+    """Return all active AmneziaVPN interfaces (only when AmneziaVPN process is running)."""
+    from network.amnezia_guard import is_amnezia_process_running
+
+    if not is_amnezia_process_running():
+        return []
     vpns = [a for a in list_network_adapters(own_tun_name) if a.is_external_vpn]
 
     def _vpn_rank(a: NetworkAdapterInfo) -> tuple[int, int, str]:

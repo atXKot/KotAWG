@@ -56,17 +56,19 @@ class StateStore:
                     fp.write(payload)
                     fp.flush()
                     os.fsync(fp.fileno())
-                for attempt in range(4):
+                for attempt in range(8):
                     try:
                         tmp_path.replace(self.path)
                         return
                     except PermissionError:
-                        if attempt == 3:
-                            # Fallback to in-place write if AV / cloud sync holds a rename lock
-                            self.path.write_text(payload, encoding="utf-8")
+                        if attempt == 7:
                             tmp_path.unlink(missing_ok=True)
+                            logger.warning(
+                                "Could not atomically replace %s (file locked); preserving existing state file.",
+                                self.path,
+                            )
                             return
-                        time.sleep(0.035 * (attempt + 1))
+                        time.sleep(0.03 * (attempt + 1))
             except Exception as exc:
                 if tmp_path is not None:
                     tmp_path.unlink(missing_ok=True)

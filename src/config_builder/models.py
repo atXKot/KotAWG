@@ -283,14 +283,20 @@ class RoutingList:
 
     def counts(self) -> tuple[int, int]:
         """Return (domain_count, ip_count) for valid entries in this list (cached by entries tuple)."""
+        domains, ips, _apps = self.counts_with_apps()
+        return domains, ips
+
+    def counts_with_apps(self) -> tuple[int, int, int]:
+        """Return (domain_count, ip_count, app_count) for valid entries in this list (cached by entries tuple)."""
         key = tuple(self.entries)
         cached_key = getattr(self, "_counts_cache_key", None)
         if cached_key == key:
             return getattr(self, "_counts_cache_val")
-        _, domains, ips, _ = parse_routing_list_entries(self.entries)
+        normalized, domains, ips, _ = parse_routing_list_entries(self.entries)
+        apps = max(0, len(normalized) - domains - ips)
         self._counts_cache_key = key
-        self._counts_cache_val = (domains, ips)
-        return domains, ips
+        self._counts_cache_val = (domains, ips, apps)
+        return domains, ips, apps
 
     def to_routing_rules(self) -> list[RoutingRule]:
         """Expand this list into individual RoutingRule objects for Mihomo config generation."""
@@ -377,6 +383,8 @@ class AppConfig:
     geosite_url: str = DEFAULT_GEOSITE_URL
     last_core_check_ts: float = 0.0
     last_geo_check_ts: float = 0.0
+    last_app_update_check_ts: float = 0.0
+    dismissed_app_update_tag: str = ""
 
     def get_profile(self, profile_id: Optional[str]) -> Optional[TunnelProfile]:
         if not profile_id:
@@ -441,6 +449,8 @@ class AppConfig:
             "geosite_url": self.geosite_url,
             "last_core_check_ts": self.last_core_check_ts,
             "last_geo_check_ts": self.last_geo_check_ts,
+            "last_app_update_check_ts": self.last_app_update_check_ts,
+            "dismissed_app_update_tag": self.dismissed_app_update_tag,
         }
 
     @classmethod
@@ -538,4 +548,6 @@ class AppConfig:
             geosite_url=str(data.get("geosite_url", DEFAULT_GEOSITE_URL) or DEFAULT_GEOSITE_URL),
             last_core_check_ts=_safe_float(data.get("last_core_check_ts", 0.0), 0.0),
             last_geo_check_ts=_safe_float(data.get("last_geo_check_ts", 0.0), 0.0),
+            last_app_update_check_ts=_safe_float(data.get("last_app_update_check_ts", 0.0), 0.0),
+            dismissed_app_update_tag=str(data.get("dismissed_app_update_tag", "") or ""),
         )

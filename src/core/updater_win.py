@@ -24,10 +24,13 @@ from PySide6.QtCore import QThread, Signal
 from config_builder.models import DEFAULT_MIHOMO_REPO
 from utils.logger import get_executable_dir, get_privileged_bin_dir, get_project_root
 
+from version import APP_VERSION
+
 logger = logging.getLogger("netgate.updater")
 
-USER_AGENT = "KotAWG-Updater/1.05"
+USER_AGENT = f"KotAWG-Updater/{APP_VERSION}"
 MAX_ARCHIVE_UNCOMPRESSED_BYTES = 160 * 1024 * 1024  # 160 MB ZipBomb guard
+MAX_DOWNLOAD_SECONDS = 240.0
 GITHUB_DOWNLOAD_HOSTS = (
     "github.com",
     "objects.githubusercontent.com",
@@ -96,16 +99,24 @@ def get_geodata_status(home_dir: Path) -> dict[str, object]:
 def resolve_latest_mihomo_release(
     repo: str = DEFAULT_MIHOMO_REPO,
     timeout: float = 15.0,
+    session: Optional[requests.Session] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> tuple[str, str, str]:
     """Resolve (tag, zip_download_url, expected_sha256_hex) for the latest Mihomo Windows amd64 release."""
     headers = {"User-Agent": USER_AGENT}
+    http_client = session if session is not None else requests
     expected_sha256 = ""
     tag = ""
     dl_url = ""
 
+    def _check_cancel() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("Операция отменена.")
+
     # 1. Try GitHub REST API first to obtain official asset digest (`sha256:...`) when available
+    _check_cancel()
     try:
-        api_resp = requests.get(
+        api_resp = http_client.get(
             f"https://api.github.com/repos/{repo}/releases/latest",
             headers=headers,
             timeout=timeout,
@@ -132,8 +143,9 @@ def resolve_latest_mihomo_release(
                     checksum_url = burl
 
             if tag and not expected_sha256 and checksum_url:
+                _check_cancel()
                 try:
-                    cs_resp = requests.get(checksum_url, headers=headers, timeout=10.0)
+                    cs_resp = http_client.get(checksum_url, headers=headers, timeout=10.0)
                     if cs_resp.status_code == 200 and target_name:
                         for line in cs_resp.text.splitlines():
                             if target_name in line:
@@ -147,9 +159,10 @@ def resolve_latest_mihomo_release(
         pass
 
     # 2. Fallback to github.com/releases/latest redirect if API was rate-limited
+    _check_cancel()
     if not tag:
         latest_url = f"https://github.com/{repo}/releases/latest"
-        resp = requests.get(latest_url, headers=headers, allow_redirects=False, timeout=timeout)
+        resp = http_client.get(latest_url, headers=headers, allow_redirects=False, timeout=timeout)
         loc = resp.headers.get("Location", "")
         m = re.search(r"/tag/([^/?#]+)", loc)
         if m:
@@ -164,9 +177,10 @@ def resolve_latest_mihomo_release(
 
     # 3. If API was rate-limited (common on shared VPN IPs -> HTTP 403), parse the official
     #    SHA-256 digest from GitHub's `releases/expanded_assets/<tag>` page (no API rate limit).
+    _check_cancel()
     if not expected_sha256:
         try:
-            ea_resp = requests.get(
+            ea_resp = http_client.get(
                 f"https://github.com/{repo}/releases/expanded_assets/{tag}",
                 headers=headers,
                 timeout=timeout,
@@ -185,8 +199,9 @@ def resolve_latest_mihomo_release(
     # 4. Legacy fallback: check standalone checksum release files if present
     if not expected_sha256:
         for cs_name in (f"{zip_name}.sha256", "sha256sums", "checksums.txt"):
+            _check_cancel()
             try:
-                cs_resp = requests.get(
+                cs_resp = http_client.get(
                     f"https://github.com/{repo}/releases/download/{tag}/{cs_name}",
                     headers=headers,
                     timeout=10.0,
@@ -206,9 +221,16 @@ def resolve_latest_mihomo_release(
     return tag, dl_url, expected_sha256
 
 
-def check_latest_mihomo_release(repo: str = DEFAULT_MIHOMO_REPO, timeout: float = 15.0) -> tuple[str, str]:
+def check_latest_mihomo_release(
+    repo: str = DEFAULT_MIHOMO_REPO,
+    timeout: float = 15.0,
+    session: Optional[requests.Session] = None,
+    cancel_event: Optional[threading.Event] = None,
+) -> tuple[str, str]:
     """Return (tag, zip_download_url) for backwards compatibility."""
-    tag, dl_url, _sha = resolve_latest_mihomo_release(repo=repo, timeout=timeout)
+    tag, dl_url, _sha = resolve_latest_mihomo_release(
+        repo=repo, timeout=timeout, session=session, cancel_event=cancel_event
+    )
     return tag, dl_url
 
 
@@ -243,10 +265,13 @@ def _stream_download(
             if "text/html" in content_type:
                 raise RuntimeError(f"Сервер вернул HTML-страницу вместо файла ({cur_url}). Проверьте ссылку.")
             total = 0
+            deadline = time.monotonic() + MAX_DOWNLOAD_SECONDS
             with dst.open("wb") as fh:
                 for chunk in resp.iter_content(chunk_size=131072):
                     if cancel_event is not None and cancel_event.is_set():
                         raise RuntimeError("Загрузка отменена.")
+                    if time.monotonic() > deadline:
+                        raise RuntimeError("Превышено максимальное время загрузки файла.")
                     if chunk:
                         total += len(chunk)
                         if total > max_bytes:
@@ -401,13 +426,28 @@ class CoreCheckWorker(QThread):
         super().__init__(parent)
         self._local_version = local_version
         self._check_github = check_github
+        self._cancel = threading.Event()
+        self._session = requests.Session()
+
+    def stop(self) -> None:
+        self._cancel.set()
+        self.requestInterruption()
+        try:
+            self._session.close()
+        except Exception:
+            pass
 
     def run(self) -> None:
         if not self._check_github:
             self.finished_check.emit(True, self._local_version, "", "")
             return
         try:
-            tag, _url = check_latest_mihomo_release()
+            tag, _url = check_latest_mihomo_release(
+                session=self._session,
+                cancel_event=self._cancel,
+            )
+            if self._cancel.is_set() or self.isInterruptionRequested():
+                return
             def _pv(s: str) -> tuple[int, ...]:
                 m = re.match(r"^[vV]?(\d+(?:\.\d+)*)", (s or "").strip())
                 return tuple(int(p) for p in m.group(1).split(".")) if m else ()
@@ -418,7 +458,13 @@ class CoreCheckWorker(QThread):
                 msg = f"Доступно обновление: {self._local_version} → {tag}."
             self.finished_check.emit(True, self._local_version, tag, msg)
         except Exception as exc:
-            self.finished_check.emit(False, self._local_version, "", f"Не удалось проверить GitHub: {exc}")
+            if not self._cancel.is_set() and not self.isInterruptionRequested():
+                self.finished_check.emit(False, self._local_version, "", f"Не удалось проверить GitHub: {exc}")
+        finally:
+            try:
+                self._session.close()
+            except Exception:
+                pass
 
 
 class CoreDownloadWorker(QThread):
@@ -448,7 +494,11 @@ class CoreDownloadWorker(QThread):
         tmp_dir = Path(tempfile.mkdtemp(prefix="kotawg_core_", dir=str(staged_root)))
         try:
             self.progress.emit("Поиск последнего релиза Mihomo на GitHub...")
-            tag, dl_url, expected_sha256 = resolve_latest_mihomo_release(self._repo)
+            tag, dl_url, expected_sha256 = resolve_latest_mihomo_release(
+                self._repo,
+                session=self._session,
+                cancel_event=self._cancel,
+            )
             if self._cancel.is_set() or self.isInterruptionRequested():
                 return
             if not re.fullmatch(r"v?[A-Za-z0-9._-]+", tag):

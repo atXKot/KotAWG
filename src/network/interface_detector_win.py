@@ -374,7 +374,11 @@ def list_physical_adapters() -> list[NetworkAdapterInfo]:
 
 
 def list_external_vpn_adapters(own_tun_name: str = "KotAWG") -> list[NetworkAdapterInfo]:
-    """Return all currently UP external VPN client adapters (AmneziaVPN, WireGuard, Outline, etc.)."""
+    """Return all currently UP AmneziaVPN adapters (only when AmneziaVPN process is running)."""
+    from network.amnezia_guard import is_amnezia_process_running
+
+    if not is_amnezia_process_running():
+        return []
     vpns = [
         a
         for a in list_network_adapters(own_tun_name)

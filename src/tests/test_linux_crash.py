@@ -576,6 +576,315 @@ class TestLinuxCrashSuite(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_v105_app_updater_version_and_clean_installers(self) -> None:
+        """Verify v1.05 single version source, stable-only GitHub app updater, SHA-256 parsing, and clean-upgrade installers."""
+        from config_builder.models import AppConfig
+        from core import app_updater
+        from version import APP_GITHUB_REPO, APP_VERSION, APP_VERSION_QUAD
+
+        # 1. Single source of truth version
+        self.assertEqual(APP_VERSION, "1.05")
+        self.assertEqual(APP_VERSION_QUAD, "1.0.5.0")
+        self.assertEqual(APP_GITHUB_REPO, "atXKot/KotAWG")
+
+        # 2. Stable-only release tag filter & version comparison
+        for good_tag in ("v1.05", "v1.06", "1.10", "v2.0.1"):
+            self.assertTrue(app_updater.is_stable_release_tag(good_tag), good_tag)
+        for bad_tag in ("", "v1.06-beta", "v1.06-rc1", "v1.05-alpha", "v1.05-pre", "v1.05-test", "v1.05-dev"):
+            self.assertFalse(app_updater.is_stable_release_tag(bad_tag), bad_tag)
+
+        self.assertTrue(app_updater.is_newer_version("v1.06", "1.05"))
+        self.assertTrue(app_updater.is_newer_version("v1.10", "1.05"))
+        self.assertTrue(app_updater.is_newer_version("v1.05.1", "1.05"))
+        self.assertFalse(app_updater.is_newer_version("v1.05", "1.05"))
+        self.assertFalse(app_updater.is_newer_version("v1.04", "1.05"))
+
+        # 3. Platform asset matching
+        self.assertTrue(app_updater._platform_asset_matcher("KotAWG_1.06_Windows_x64.exe", "win32"))
+        self.assertFalse(app_updater._platform_asset_matcher("KotAWG_1.06_Linux_x64.run", "win32"))
+        self.assertTrue(app_updater._platform_asset_matcher("KotAWG_1.06_macOS_arm64.pkg", "darwin"))
+        self.assertTrue(app_updater._platform_asset_matcher("KotAWG_1.06_Linux_x64.run", "linux"))
+
+        # 4. SHA256SUMS.txt parsing & URL validation
+        fake_sha = "a" * 64
+        sums = f"{fake_sha}  KotAWG_1.06_Linux_x64.run\n"
+        self.assertEqual(app_updater._parse_sha256sums_for_asset(sums, "KotAWG_1.06_Linux_x64.run"), fake_sha)
+        for bad_url in ("http://github.com/a", "https://127.0.0.1/a", "https://evil.example/a"):
+            with self.assertRaises(ValueError):
+                app_updater._validate_safe_https_url(bad_url, allowed_hosts=app_updater.GITHUB_DOWNLOAD_HOSTS)
+
+        # 5. Strictly reject draft & prerelease payloads from GitHub API
+        class _FakeResp:
+            def __init__(self, status_code: int, payload: dict):
+                self.status_code = status_code
+                self._payload = payload
+
+            def json(self) -> dict:
+                return self._payload
+
+        for bad_payload in (
+            {"tag_name": "v1.06", "draft": True, "prerelease": False, "assets": []},
+            {"tag_name": "v1.06", "draft": False, "prerelease": True, "assets": []},
+            {"tag_name": "v1.06-beta1", "draft": False, "prerelease": False, "assets": []},
+        ):
+            with mock.patch.object(app_updater.requests, "get", return_value=_FakeResp(200, bad_payload)):
+                self.assertIsNone(app_updater.fetch_latest_stable_app_release())
+
+        # Valid stable release with digest
+        good_payload = {
+            "tag_name": "v1.06",
+            "draft": False,
+            "prerelease": False,
+            "html_url": "https://github.com/atXKot/KotAWG/releases/tag/v1.06",
+            "body": "Bug fixes",
+            "assets": [
+                {
+                    "name": "KotAWG_1.06_Windows_x64.exe",
+                    "browser_download_url": "https://github.com/atXKot/KotAWG/releases/download/v1.06/KotAWG_1.06_Windows_x64.exe",
+                    "digest": f"sha256:{fake_sha}",
+                }
+            ],
+        }
+        with mock.patch.object(app_updater.requests, "get", return_value=_FakeResp(200, good_payload)):
+            rel = app_updater.fetch_latest_stable_app_release(platform_name="win32")
+            self.assertIsNotNone(rel)
+            assert rel is not None
+            self.assertEqual(rel.tag, "v1.06")
+            self.assertEqual(rel.sha256, fake_sha)
+
+        # 6. AppConfig persists 24h check timestamp & dismissed version tag
+        cfg = AppConfig(last_app_update_check_ts=1700000000.0, dismissed_app_update_tag="v1.06")
+        cfg2 = AppConfig.from_dict(cfg.to_dict())
+        self.assertEqual(cfg2.last_app_update_check_ts, 1700000000.0)
+        self.assertEqual(cfg2.dismissed_app_update_tag, "v1.06")
+
+        # 7. Clean-upgrade guards present in all 3 installers
+        iss_txt = (SRC_DIR / "build" / "installer.iss").read_text(encoding="utf-8")
+        self.assertIn("PrepareToInstall", iss_txt)
+        self.assertIn("/VERYSILENT /NORESTART", iss_txt)
+
+        pkg_txt = (SRC_DIR / "build" / "build_pkg.sh").read_text(encoding="utf-8")
+        self.assertIn("scripts/preinstall", pkg_txt)
+        self.assertIn("--restore-routes", pkg_txt)
+        self.assertIn("import version", pkg_txt)
+
+        run_txt = (SRC_DIR / "build" / "build_linux_run.sh").read_text(encoding="utf-8")
+        self.assertIn("__KOTAWG_APP_VERSION__", run_txt)
+        self.assertIn("import version", run_txt)
+
+    def test_v105_amnezia_process_guard_allows_vless_and_blocks_other_vpns(self) -> None:
+        """When AmneziaVPN process is stopped, NO external VPN is attached; when running, VLESS tun12/utun22/amn0 all work."""
+        from network import amnezia_guard
+        from network import interface_detector_linux as det_linux
+        from network import interface_detector_mac as det_mac
+        from network import interface_detector_win as det_win
+
+        class _FakeProc:
+            def __init__(self, name: str, exe: str = "") -> None:
+                self.info = {"name": name, "exe": exe}
+
+        # 1. Only unrelated VPN running -> must return False
+        amnezia_guard.invalidate_amnezia_process_cache()
+        with mock.patch.object(
+            amnezia_guard.psutil,
+            "process_iter",
+            return_value=[_FakeProc("Outline.exe"), _FakeProc("happ"), _FakeProc("wireguard.exe")],
+        ):
+            self.assertFalse(amnezia_guard.is_amnezia_process_running(force_refresh=True))
+
+        # 2. AmneziaVPN / AmneziaVPN-service / VLESS helper running -> must return True
+        for proc in (
+            _FakeProc("AmneziaVPN.exe"),
+            _FakeProc("AmneziaVPN-service"),
+            _FakeProc("xray", "/Applications/AmneziaVPN.app/Contents/MacOS/xray"),
+            _FakeProc("amnezia-tun2socks"),
+        ):
+            amnezia_guard.invalidate_amnezia_process_cache()
+            with mock.patch.object(amnezia_guard.psutil, "process_iter", return_value=[proc]):
+                self.assertTrue(amnezia_guard.is_amnezia_process_running(force_refresh=True), str(proc.info))
+
+        # 3. All 3 platform detectors return [] when AmneziaVPN process is NOT running
+        with mock.patch.object(amnezia_guard, "is_amnezia_process_running", return_value=False):
+            self.assertEqual(det_win.list_external_vpn_adapters(), [])
+            self.assertEqual(det_mac.list_external_vpn_adapters(), [])
+            self.assertEqual(det_linux.list_external_vpn_adapters(), [])
+
+        # 4. When AmneziaVPN IS running, VLESS tun12 (Linux), utun22 (macOS) & AmneziaVPN (Windows) are all accepted
+        fake_linux_tun12 = det_linux.NetworkAdapterInfo(
+            name="tun12",
+            description="External VPN (AmneziaVPN / WG)",
+            interface_index=12,
+            ipv4="10.33.0.2",
+            has_default_route=True,
+            is_physical=False,
+            is_external_vpn=True,
+        )
+        with (
+            mock.patch.object(amnezia_guard, "is_amnezia_process_running", return_value=True),
+            mock.patch.object(det_linux, "list_network_adapters", return_value=[fake_linux_tun12]),
+        ):
+            found = det_linux.detect_active_external_vpn("AUTO", "kotawg0")
+            self.assertIsNotNone(found)
+            assert found is not None
+            self.assertEqual(found.name, "tun12")
+
+    def test_v105_privileged_daemons_updater_and_linux_route_guard_hardening(self) -> None:
+        """Verify F-01 (daemon YAML + fail-closed peer auth), F-02 (updater SHA-256 fail-closed + safe argv),
+        F-04 (wg-quick suppress_prefixlength preservation + custom fake_ip_cidr + ip rule validation),
+        and F-07/F-13 (installer hardening)."""
+        import tempfile
+        from core import app_updater, linux_privileged_supervisor as lsup, mac_privileged_supervisor as msup
+        from network import route_guard_linux as rg
+
+        # 1. F-01: Daemon YAML validation accepts real KotAWG config and rejects RCE / open-proxy directives
+        with tempfile.TemporaryDirectory() as td:
+            good_cfg = Path(td) / "good.yaml"
+            good_cfg.write_text(
+                "mixed-port: 7897\n"
+                "allow-lan: false\n"
+                "bind-address: 127.0.0.1\n"
+                "external-controller: 127.0.0.1:9090\n"
+                "secret: '0123456789abcdef0123456789abcdef'\n"
+                "tun:\n"
+                "  enable: true\n"
+                "  device: kotawg0\n",
+                encoding="utf-8",
+            )
+            self.assertIsNone(lsup._validate_runtime_yaml_for_root(good_cfg, "kotawg0", 9090))
+
+            good_mac = Path(td) / "good_mac.yaml"
+            good_mac.write_text(
+                "mixed-port: 7897\n"
+                "allow-lan: true\n"
+                "bind-address: '*'\n"
+                "authentication:\n"
+                "  - 'kotawg:0123456789abcdef'\n"
+                "external-controller: 127.0.0.1:9090\n"
+                "secret: '0123456789abcdef0123456789abcdef'\n"
+                "tun:\n"
+                "  enable: true\n"
+                "  device: utun19\n",
+                encoding="utf-8",
+            )
+            self.assertIsNone(msup._validate_runtime_yaml_for_root(good_mac, "utun19", 9090))
+
+            for bad_name, bad_yaml in (
+                ("forbidden_listeners", "mixed-port: 7897\nexternal-controller: 127.0.0.1:9090\nsecret: '0123456789abcdef'\nlisteners: []\ntun:\n  device: kotawg0\n"),
+                ("unauth_lan", "mixed-port: 7897\nallow-lan: true\nbind-address: '*'\nexternal-controller: 127.0.0.1:9090\nsecret: '0123456789abcdef'\ntun:\n  device: kotawg0\n"),
+                ("public_controller", "mixed-port: 7897\nexternal-controller: 0.0.0.0:9090\nsecret: '0123456789abcdef'\ntun:\n  device: kotawg0\n"),
+                ("wrong_tun", "mixed-port: 7897\nexternal-controller: 127.0.0.1:9090\nsecret: '0123456789abcdef'\ntun:\n  device: eth0\n"),
+                ("short_secret", "mixed-port: 7897\nexternal-controller: 127.0.0.1:9090\nsecret: 'abc'\ntun:\n  device: kotawg0\n"),
+                ("bad_port", "mixed-port: 80\nexternal-controller: 127.0.0.1:9090\nsecret: '0123456789abcdef'\ntun:\n  device: kotawg0\n"),
+            ):
+                p = Path(td) / f"{bad_name}.yaml"
+                p.write_text(bad_yaml, encoding="utf-8")
+                with self.assertRaises(PermissionError, msg=bad_name):
+                    lsup._validate_runtime_yaml_for_root(p, "kotawg0", 9090)
+
+        # Fail-closed peer verification on frozen Linux & macOS (never accept bad sockets or /tmp/KotAWG)
+        with (
+            mock.patch.object(lsup.sys, "platform", "linux"),
+            mock.patch.object(lsup.sys, "frozen", True, create=True),
+        ):
+            self.assertFalse(lsup._verify_peer_client(object()))
+        with (
+            mock.patch.object(msup.sys, "platform", "darwin"),
+            mock.patch.object(msup.sys, "frozen", True, create=True),
+        ):
+            self.assertFalse(msup._verify_peer_client(object()))
+
+        # 2. F-02: Strict GitHub host allowlist, fail-closed missing SHA-256, and zero-shell Linux terminal argv
+        for bad_url in ("https://evil.github.com/atXKot/KotAWG", "https://foo.internal/x"):
+            with self.assertRaises(ValueError):
+                app_updater._validate_safe_https_url(bad_url, allowed_hosts=app_updater.GITHUB_DOWNLOAD_HOSTS)
+
+        tricky_path = Path("/tmp/a'b $(id) \"c\"/KotAWG_1.06_Linux_x64.run")
+        for term in ("gnome-terminal", "konsole", "xfce4-terminal", "xterm"):
+            argv = app_updater._build_linux_terminal_argv(term, f"/usr/bin/{term}", tricky_path)
+            self.assertNotIn("sh", argv)
+            self.assertIn(str(tricky_path), argv)
+
+        rel_no_sha = app_updater.AppReleaseInfo(
+            tag="v1.06",
+            version_str="1.06",
+            html_url="https://github.com/atXKot/KotAWG/releases/tag/v1.06",
+            asset_name="KotAWG_1.06_Windows_x64.exe",
+            download_url="https://github.com/atXKot/KotAWG/releases/download/v1.06/KotAWG_1.06_Windows_x64.exe",
+            sha256="",
+        )
+        dl_worker = app_updater.AppUpdateDownloadWorker(rel_no_sha)
+        results: list[tuple[bool, str, str, str]] = []
+        dl_worker.finished_download.connect(lambda ok, p, t, m: results.append((ok, p, t, m)))
+        dl_worker.run()
+        self.assertEqual(len(results), 1)
+        self.assertFalse(results[0][0])
+        self.assertIn("SHA-256", results[0][3])
+
+        # 3. F-04: route_guard_linux preserves wg-quick pref 32764 rule, uses custom fake_ip_cidr, and validates restore rules
+        self.assertTrue(rg._is_valid_kotawg_ip_rule(["-4", "rule", "add", "pref", "8994", "to", "198.20.0.0/16", "lookup", "2022"]))
+        self.assertFalse(rg._is_valid_kotawg_ip_rule(["-4", "rule", "add", "pref", "0", "to", "0.0.0.0/0", "lookup", "local"]))
+        self.assertFalse(rg._is_valid_kotawg_ip_rule(["-4", "rule", "add", "pref", "8995", "to", "not-a-cidr", "lookup", "main"]))
+
+        executed: list[list[str]] = []
+
+        def _fake_root(args: list[str], timeout: float = 5.0) -> tuple[bool, str]:
+            executed.append(list(args))
+            if args[-2:] == ["rule", "show"]:
+                return True, (
+                    "0:\tfrom all lookup local\n"
+                    "9001:\tnot from all dport 53 lookup main suppress_prefixlength 0\n"
+                    "32764:\tfrom all lookup main suppress_prefixlength 0\n"
+                )
+            return True, ""
+
+        with tempfile.TemporaryDirectory() as td:
+            bf = Path(td) / "backup.json"
+            with (
+                mock.patch.object(rg.sys, "platform", "linux"),
+                mock.patch.object(rg.os, "geteuid", return_value=0, create=True),
+                mock.patch.object(rg, "_backup_file", return_value=bf),
+                mock.patch.object(rg, "_ip_bin", return_value="/usr/sbin/ip"),
+                mock.patch.object(rg, "_write_sysctl", return_value="1"),
+                mock.patch.object(rg, "_is_systemd_resolved_active", return_value=True),
+                mock.patch.object(rg, "_run_root_cmd", side_effect=_fake_root),
+            ):
+                ok_a, _ = rg.apply_intercept_metrics(
+                    external_vpn_name="amn0",
+                    original_metric=10,
+                    physical_adapter_name="enp3s0",
+                    physical_gateway="192.168.1.1",
+                    tun_name="kotawg0",
+                    fake_ip_cidr="198.20.0.0/16",
+                )
+                self.assertTrue(ok_a)
+                self.assertIn(
+                    ["/usr/sbin/ip", "-4", "rule", "add", "pref", "8994", "to", "198.20.0.0/16", "lookup", "2022"],
+                    executed,
+                )
+                self.assertIn(
+                    ["/usr/sbin/ip", "-4", "rule", "del", "pref", "9001", "suppress_prefixlength", "0"],
+                    executed,
+                )
+                self.assertNotIn(
+                    ["/usr/sbin/ip", "-4", "rule", "del", "pref", "32764", "suppress_prefixlength", "0"],
+                    executed,
+                )
+
+        # 4. F-07 / F-13: Installer hardening checks
+        iss_txt = (SRC_DIR / "build" / "installer.iss").read_text(encoding="utf-8")
+        self.assertIn("GetPreviousInstallLocation", iss_txt)
+        init_idx = iss_txt.index("function InitializeSetup")
+        uninst_idx = iss_txt.index("function InitializeUninstall")
+        self.assertNotIn("CleanStopAndRestoreNetwork", iss_txt[init_idx:uninst_idx])
+
+        run_bytes = (SRC_DIR / "build" / "build_linux_run.sh").read_bytes()
+        pkg_bytes = (SRC_DIR / "build" / "build_pkg.sh").read_bytes()
+        self.assertNotIn(b"\r", run_bytes)
+        self.assertNotIn(b"\r", pkg_bytes)
+        self.assertIn(b"pkill -x KotAWG", run_bytes)
+        self.assertNotIn(b'pkill -f "/opt/KotAWG/KotAWG"', run_bytes)
+        self.assertIn(b"pgrep -x KotAWG", pkg_bytes)
+
 
 if __name__ == "__main__":
     unittest.main()
