@@ -279,13 +279,14 @@ jobs:
           name: SHA256SUMS
           path: /tmp/release_assets
 
-      - name: Publish GitHub Release
+      - name: Publish GitHub Pre-release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
           name: KotAWG ${{ github.ref_name }}
           generate_release_notes: true
           draft: false
+          prerelease: true
           files: |
             /tmp/release_assets/KotAWG_*.exe
             /tmp/release_assets/KotAWG_*.pkg
