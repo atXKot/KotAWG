@@ -32,9 +32,11 @@ jobs:
       - name: Generate Windows SHA-256 checksum
         shell: powershell
         run: |
-          $file = "src/dist/KotAWG_1.04_Windows_x64.exe"
+          $item = Get-ChildItem -Path "src/dist" -Filter "KotAWG_*_Windows_x64.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $item) { throw "Windows installer KotAWG_*_Windows_x64.exe not found in src/dist" }
+          $file = $item.FullName
           $hash = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLower()
-          $name = Split-Path $file -Leaf
+          $name = $item.Name
           "$hash  $name" | Out-File -FilePath "src/dist/windows.sha256" -Encoding ascii -NoNewline
           "`n" | Add-Content -Path "src/dist/windows.sha256" -Encoding ascii -NoNewline
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### SHA-256 (Windows)`n``````text`n$hash  $name`n``````"
@@ -248,9 +250,9 @@ jobs:
             cat /tmp/SHA256SUMS.txt
             echo '```'
             echo "Verify locally:"
-            echo '- **Windows (PowerShell):** `Get-FileHash -Algorithm SHA256 .\KotAWG_1.04_Windows_x64.exe`'
-            echo '- **macOS:** `shasum -a 256 KotAWG_1.04_macOS_arm64.pkg`'
-            echo '- **Linux:** `sha256sum KotAWG_1.04_Linux_x64.run`'
+            echo '- **Windows (PowerShell):** `Get-FileHash -Algorithm SHA256 .\KotAWG_1.05_Windows_x64.exe`'
+            echo '- **macOS:** `shasum -a 256 KotAWG_1.05_macOS_arm64.pkg`'
+            echo '- **Linux:** `sha256sum KotAWG_1.05_Linux_x64.run`'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload SHA256SUMS.txt
