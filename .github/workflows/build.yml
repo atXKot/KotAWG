@@ -2,13 +2,7 @@ name: Build KotAWG (Windows, macOS & Linux)
 
 on:
   push:
-    branches: [ main, master ]
     tags: [ 'v*' ]
-    paths-ignore:
-      - 'README.md'
-      - '.gitignore'
-      - '.gitattributes'
-      - 'LICENSE'
   workflow_dispatch:
 
 jobs:
