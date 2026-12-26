@@ -7,7 +7,7 @@ PYTHON_BIN="${PYTHON_BIN:-/tmp/kotawg_linux_venv/bin/python}"
 PYINSTALLER_BIN="${PYINSTALLER_BIN:-/tmp/kotawg_linux_venv/bin/pyinstaller}"
 STAGE_DIR="/tmp/kotawg_linux_build"
 DIST_OUT="$PROJECT_DIR/dist"
-APP_VERSION="1.04"
+APP_VERSION="1.05"
 RUN_NAME="KotAWG_${APP_VERSION}_Linux_x64.run"
 
 echo "==> [1/4] Generating Linux PNG icon..."
@@ -50,7 +50,7 @@ cat > "$STUB_FILE" <<'STUBEOF'
 set -euo pipefail
 
 APP_NAME="KotAWG"
-APP_VERSION="1.04"
+APP_VERSION="1.05"
 INSTALL_DIR="/opt/KotAWG"
 BIN_LINK="/usr/local/bin/kotawg"
 SERVICE_NAME="kotawg-helper.service"

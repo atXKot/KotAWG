@@ -29,7 +29,7 @@ from utils.logger import get_app_data_dir, get_executable_dir, get_privileged_bi
 
 logger = logging.getLogger("netgate.updater")
 
-USER_AGENT = "KotAWG-Updater/1.04"
+USER_AGENT = "KotAWG-Updater/1.05"
 MAX_ARCHIVE_UNCOMPRESSED_BYTES = 160 * 1024 * 1024
 MIHOMO_BIN_NAME = "mihomo"
 GITHUB_DOWNLOAD_HOSTS = (

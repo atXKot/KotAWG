@@ -1,4 +1,4 @@
-"""KotAWG entry point — Cross-platform (Windows, macOS & Linux) Single-TUN AmneziaVPN Split-Tunneling Gateway (v1.04)."""
+"""KotAWG entry point — Cross-platform (Windows, macOS & Linux) Single-TUN AmneziaVPN Split-Tunneling Gateway (v1.05)."""
 
 from __future__ import annotations
 
@@ -83,7 +83,7 @@ class NoWheelControlFilter(QObject):
 
 def main() -> int:
     logger = setup_logging()
-    logger.info("Starting KotAWG v1.04...")
+    logger.info("Starting KotAWG v1.05...")
 
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough

@@ -26,7 +26,7 @@ from utils.logger import get_executable_dir, get_privileged_bin_dir, get_project
 
 logger = logging.getLogger("netgate.updater")
 
-USER_AGENT = "KotAWG-Updater/1.04"
+USER_AGENT = "KotAWG-Updater/1.05"
 MAX_ARCHIVE_UNCOMPRESSED_BYTES = 160 * 1024 * 1024  # 160 MB ZipBomb guard
 GITHUB_DOWNLOAD_HOSTS = (
     "github.com",
