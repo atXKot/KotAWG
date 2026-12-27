@@ -41,6 +41,7 @@ a = Analysis(
         "core.app_updater",
         "core.mac_privileged_supervisor",
         "network.amnezia_guard",
+        "network.mtu_helper",
         "version",
     ],
     hookspath=[],

@@ -1163,6 +1163,173 @@ class TestKotAWGThreeModes(unittest.TestCase):
         self.assertIn("secret: '<SESSION_SECRET>'", masked)
         self.assertIn("kotawg:<SESSION_SECRET>", masked)
 
+    def test_v105_performance_auto_mtu_routing_ics_and_zero_leak(self) -> None:
+        """Verify Auto MTU, zero-leak find-process-mode: off, sniffer/GSO/geodata optimizations, Win32 iphlpapi, ICS & UI pause."""
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest import mock
+        from config_builder.presets import RU_DIRECT_DOMAIN_SUFFIXES
+        from core.traffic_stats import SAVE_INTERVAL_SEC
+        from network import mtu_helper
+
+        # 1. Auto MTU calculation across Mode 1/2/3, WireGuard, VLESS & PPPoE
+        fake_stats = {
+            "Ethernet 3": SimpleNamespace(mtu=1500, isup=True),
+            "PPPoE": SimpleNamespace(mtu=1492, isup=True),
+            "AmneziaVPN": SimpleNamespace(mtu=1376, isup=True),
+            "AmneziaWG_Unset": SimpleNamespace(mtu=1500, isup=True),
+            "tun12": SimpleNamespace(mtu=1500, isup=True),
+        }
+        with mock.patch.object(mtu_helper.psutil, "net_if_stats", return_value=fake_stats):
+            self.assertEqual(mtu_helper.compute_auto_mtu(RoutingMode.ALL_DIRECT, "Ethernet 3", "AmneziaVPN"), 1500)
+            self.assertEqual(mtu_helper.compute_auto_mtu(RoutingMode.ALL_DIRECT, "PPPoE", "AmneziaVPN"), 1492)
+            self.assertEqual(mtu_helper.compute_auto_mtu(RoutingMode.SPLIT_RU_VPN, "Ethernet 3", "AmneziaVPN"), 1376)
+            self.assertEqual(mtu_helper.compute_auto_mtu(RoutingMode.SPLIT_RU_VPN, "Ethernet 3", "AmneziaWG_Unset"), 1400)
+            self.assertEqual(mtu_helper.compute_auto_mtu(RoutingMode.SPLIT_RU_VPN, "Ethernet 3", "tun12"), 1420)
+
+        # 2. AppConfig.auto_mtu defaults, serialization & legacy migration
+        default_cfg = AppConfig()
+        self.assertTrue(default_cfg.auto_mtu)
+        self.assertTrue(default_cfg.tcp_concurrent)
+        legacy_manual = AppConfig.from_dict({"tun_mtu": 1376, "tun_mtu_user_set": True})
+        self.assertFalse(legacy_manual.auto_mtu)
+        self.assertEqual(legacy_manual.tun_mtu, 1376)
+        legacy_auto = AppConfig.from_dict({"tun_mtu": 1500, "tun_mtu_user_set": False})
+        self.assertTrue(legacy_auto.auto_mtu)
+        roundtrip = AppConfig.from_dict(AppConfig(auto_mtu=False, tun_mtu=1420).to_dict())
+        self.assertFalse(roundtrip.auto_mtu)
+        self.assertEqual(roundtrip.tun_mtu, 1420)
+
+        # 3. Smart find-process-mode: off when /32 endpoints known + zero DNS/AI leaks
+        cfg1 = AppConfig(routing_mode=RoutingMode.SPLIT_RU_VPN, intercept_external_vpn=True)
+        res_fast = generate_mihomo_config(
+            app_config=cfg1,
+            physical_interface="Ethernet 3",
+            api_secret="sec",
+            has_geodata=True,
+            external_vpn_interface="AmneziaVPN",
+            external_vpn_host_cidrs=["185.10.20.30/32"],
+            external_vpn_dns=["100.64.0.1"],
+            tun_mtu_override=1376,
+        )
+        pf = res_fast.config_dict
+        self.assertEqual(pf["find-process-mode"], "off")
+        self.assertEqual(pf["tun"]["mtu"], 1376)
+        self.assertEqual(pf["log-level"], "warning")
+        self.assertEqual(pf["geodata-loader"], "memconservative")
+        self.assertTrue(pf["tun"]["endpoint-independent-nat"])
+        self.assertEqual(pf["sniffer"]["sniff"]["HTTP"]["ports"], [80, 8080, 8880])
+        self.assertIn("192.168.0.0/16", pf["sniffer"]["skip-dst-address"])
+        # Zero DNS leak & AI protection still 100% locked
+        self.assertEqual(pf["dns"]["nameserver"], ["udp://100.64.0.1:53#TUNNEL-1", "tcp://100.64.0.1:53#TUNNEL-1"])
+        self.assertIn("IP-CIDR,185.10.20.30/32,DIRECT-PHYSICAL,no-resolve", pf["rules"])
+        self.assertIn("DOMAIN-SUFFIX,openai.com,TUNNEL-1", pf["rules"])
+        self.assertIn("DOMAIN-SUFFIX,google.ru,TUNNEL-1", pf["rules"])
+        self.assertIn("DST-PORT,853,REJECT", pf["rules"])
+
+        # Without /32 endpoints -> stays strict for Anti-Loop safety
+        res_no_ep = generate_mihomo_config(
+            app_config=cfg1,
+            physical_interface="Ethernet 3",
+            api_secret="sec",
+            has_geodata=True,
+            external_vpn_interface="AmneziaVPN",
+            external_vpn_host_cidrs=[],
+            external_vpn_dns=["100.64.0.1"],
+        )
+        self.assertEqual(res_no_ep.config_dict["find-process-mode"], "strict")
+
+        # With custom PROCESS-NAME rule -> stays strict even when /32 endpoints known
+        cfg1_proc = AppConfig(
+            routing_mode=RoutingMode.SPLIT_RU_VPN,
+            rules=[RoutingRule(rule_type=RuleType.PROCESS_NAME, value="game.exe", target=StreamType.DIRECT)],
+        )
+        res_proc = generate_mihomo_config(
+            app_config=cfg1_proc,
+            physical_interface="Ethernet 3",
+            api_secret="sec",
+            has_geodata=True,
+            external_vpn_interface="AmneziaVPN",
+            external_vpn_host_cidrs=["185.10.20.30/32"],
+            external_vpn_dns=["100.64.0.1"],
+        )
+        self.assertEqual(res_proc.config_dict["find-process-mode"], "strict")
+
+        # Linux GSO enabled in TUN section
+        with mock.patch("sys.platform", "linux"):
+            res_lin = generate_mihomo_config(
+                app_config=cfg1,
+                physical_interface="eth0",
+                api_secret="sec",
+                has_geodata=True,
+                external_vpn_interface="amn0",
+                external_vpn_host_cidrs=["185.10.20.30/32"],
+                external_vpn_dns=["100.64.0.1"],
+            )
+            self.assertTrue(res_lin.config_dict["tun"]["gso"])
+            self.assertEqual(res_lin.config_dict["tun"]["gso-max-size"], 65536)
+
+        # Redundant .ru entries removed while .ru banking/gov domains still match DIRECT
+        self.assertNotIn("gosuslugi.ru", RU_DIRECT_DOMAIN_SUFFIXES)
+        self.assertIn("ru", RU_DIRECT_DOMAIN_SUFFIXES)
+        self.assertEqual(
+            test_route("gosuslugi.ru", cfg1, "Ethernet 3", True, "AmneziaVPN").target_stream,
+            StreamType.DIRECT,
+        )
+
+        # 4. TrafficStatsStore periodic save interval raised to 300s (fewer SSD fsyncs)
+        self.assertGreaterEqual(SAVE_INTERVAL_SEC, 300.0)
+
+        # 5. Windows route_guard_win ICS & multicast/LAN protection checks
+        rg_win_src = (Path(__file__).resolve().parent.parent / "network" / "route_guard_win.py").read_text(encoding="utf-8")
+        self.assertIn("SharedAccess", rg_win_src)
+        self.assertIn("192.168.137.1", rg_win_src)
+        self.assertIn("224.0.0.0/4", rg_win_src)
+        self.assertIn("added_phys_lan_routes", rg_win_src)
+
+        # 6. Native Win32 iphlpapi live smoke check on Windows
+        if sys.platform == "win32":
+            from network import interface_detector_win as id_win
+
+            native_adapters = id_win._list_adapters_win32_native()
+            self.assertIsNotNone(native_adapters)
+            self.assertIsInstance(native_adapters, list)
+
+        # 7. Headless UI check: DashboardPage Auto MTU dimmed "(XXXX)" + animation timer paused when hidden/inactive
+        import os
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        from core.engine import GatewayState
+        from ui.pages.about_page import BigCatLogoWidget
+        from ui.pages.dashboard_page import DashboardPage
+        from ui.theme import resolve_palette
+        from ui.widgets.gateway_button import CatGatewayCircleButton
+
+        app = QApplication.instance() or QApplication([])
+        pal = resolve_palette("dark")
+        dash = DashboardPage(pal)
+        dash.set_auto_mtu_state(True, 1376, 1500)
+        self.assertTrue(dash.is_auto_mtu_enabled())
+        self.assertEqual(dash._mtu_edit.text(), "(1376)")
+        self.assertFalse(dash._mtu_edit.isEnabled())
+        self.assertFalse(dash._mtu_apply_btn.isEnabled())
+        self.assertEqual(dash.current_mtu(), 1500)
+
+        dash.set_auto_mtu_state(False, 1376, 1500)
+        self.assertFalse(dash.is_auto_mtu_enabled())
+        self.assertEqual(dash._mtu_edit.text(), "1500")
+        self.assertTrue(dash._mtu_edit.isEnabled())
+        self.assertTrue(dash._mtu_apply_btn.isEnabled())
+
+        cat_btn = CatGatewayCircleButton(pal)
+        cat_btn.set_state(GatewayState.RUNNING)
+        self.assertFalse(cat_btn._timer.isActive())
+
+        big_cat = BigCatLogoWidget(pal)
+        big_cat._sync_timer()
+        self.assertFalse(big_cat._timer.isActive())
+
 
 if __name__ == "__main__":
     unittest.main()

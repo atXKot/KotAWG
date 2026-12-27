@@ -333,24 +333,11 @@ def install_staged_mihomo_binary(staged_bin: Path) -> tuple[bool, str, Path]:
             err = (resp or {}).get("error") or "Служба KotAWG не смогла установить ядро."
             raise RuntimeError(str(err))
 
-        # Fallback without LaunchDaemon: elevate once via native macOS admin prompt
-        import shlex
-        from utils.privileges import run_privileged_shell
-
-        target_dir = "/Library/Application Support/KotAWG/bin"
-        target_path = f"{target_dir}/{MIHOMO_BIN_NAME}"
-        cmd = (
-            f"mkdir -p {shlex.quote(target_dir)} && "
-            f"cp {shlex.quote(str(staged_bin.resolve()))} {shlex.quote(target_path + '.new')} && "
-            f"chown root:wheel {shlex.quote(target_path + '.new')} && "
-            f"chmod 755 {shlex.quote(target_path + '.new')} && "
-            f"codesign --force --sign - {shlex.quote(target_path + '.new')} >/dev/null 2>&1 || true; "
-            f"mv -f {shlex.quote(target_path + '.new')} {shlex.quote(target_path)}"
+        raise RuntimeError(
+            "Системная служба KotAWG отключена в настройках macOS. "
+            "Включите KotAWG в «Системные настройки → Основные → Объекты входа и расширения» "
+            "(или переустановите .pkg), чтобы обновлять ядро без запроса пароля."
         )
-        ok_priv, err_priv = run_privileged_shell(cmd)
-        if not ok_priv:
-            raise RuntimeError(f"Не удалось установить ядро Mihomo в {target_path}: {err_priv}")
-        return True, f"Ядро Mihomo успешно обновлено ({target_path}).", Path(target_path)
 
     priv_bin_dir = get_privileged_bin_dir()
     priv_bin_dir.mkdir(parents=True, exist_ok=True)

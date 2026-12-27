@@ -113,6 +113,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "dash_refresh_adapters": {"ru": "↻ Обновить адаптеры", "en": "↻ Refresh adapters"},
     "dash_mode_label": {"ru": "Трафик пойдёт как:", "en": "Traffic goes via:"},
     "dash_mtu_label": {"ru": "MTU (tun.mtu):", "en": "MTU (tun.mtu):"},
+    "dash_mtu_auto": {"ru": "Автоподстройка MTU", "en": "Auto MTU"},
+    "dash_mtu_auto_tip": {
+        "ru": "Автоматически подбирать оптимальный MTU по физическому адаптеру и туннелю AmneziaVPN (без фрагментации пакетов).",
+        "en": "Automatically pick the optimal MTU from your physical adapter and AmneziaVPN tunnel (avoids packet fragmentation).",
+    },
     "dash_mtu_apply": {"ru": "Применить", "en": "Apply"},
     "dash_geo_label": {"ru": "Базы правил (GeoIP / GeoSite):", "en": "Rule databases (GeoIP / GeoSite):"},
     "dash_geo_update": {"ru": "⬇ Обновить GeoIP / GeoSite", "en": "⬇ Update GeoIP / GeoSite"},

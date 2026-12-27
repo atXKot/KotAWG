@@ -885,6 +885,108 @@ class TestLinuxCrashSuite(unittest.TestCase):
         self.assertNotIn(b'pkill -f "/opt/KotAWG/KotAWG"', run_bytes)
         self.assertIn(b"pgrep -x KotAWG", pkg_bytes)
 
+    def test_v105_smart_hot_reload_and_linux_lan_rules(self) -> None:
+        """Verify rule-only hot_reload skips daemon RELOAD_ROUTES & connection drop, and Linux LAN rules install without VPN."""
+        from config_builder.models import AppConfig, RoutingMode, RoutingRule, RuleType, StreamType
+        from core import engine_linux
+        from network import interface_detector_linux as det
+        from network import route_guard_linux as rg
+
+        phys = det.NetworkAdapterInfo(
+            name="enp3s0",
+            status="Up",
+            interface_index=2,
+            ipv4="192.168.1.50",
+            gateway="192.168.1.1",
+            dns_servers=["192.168.1.1"],
+            is_physical=True,
+            has_default_route=True,
+        )
+        vpn = det.NetworkAdapterInfo(
+            name="amn0",
+            status="Up",
+            interface_index=5,
+            ipv4="10.8.1.2",
+            dns_servers=["100.64.0.1"],
+            is_physical=False,
+            is_external_vpn=True,
+            has_default_route=True,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            with (
+                mock.patch.object(engine_linux, "get_app_data_dir", return_value=Path(td)),
+                mock.patch.object(engine_linux, "detect_active_physical_adapter", return_value=phys),
+                mock.patch.object(engine_linux, "detect_active_external_vpn", return_value=vpn),
+                mock.patch.object(engine_linux, "detect_external_vpn_host_routes", return_value=["185.10.20.30/32"]),
+                mock.patch.object(engine_linux, "detect_vpn_process_endpoints", return_value=[]),
+                mock.patch("network.interface_detector.list_network_adapters", return_value=[phys, vpn]),
+                mock.patch("core.linux_privileged_supervisor.call_helper_daemon", return_value={"ok": True}) as mock_daemon,
+            ):
+                eng = engine_linux.GatewayEngine()
+                eng._state = engine_linux.GatewayState.RUNNING
+                eng._using_daemon = True
+                eng.api_client.reload_config = mock.MagicMock(return_value=True)
+                eng.api_client.close_all_connections = mock.MagicMock()
+                eng.api_client.flush_fakeip_cache = mock.MagicMock(return_value=True)
+
+                cfg = AppConfig(routing_mode=RoutingMode.SPLIT_RU_VPN, auto_mtu=False, tun_mtu=1400)
+                # Initial hot_reload establishes baseline signature -> full path
+                ok1, _ = eng.hot_reload(cfg)
+                self.assertTrue(ok1)
+                self.assertEqual(mock_daemon.call_count, 1)
+                self.assertEqual(eng.api_client.close_all_connections.call_count, 1)
+
+                # Rule-only edit (same mode, adapters, endpoints & MTU) -> fast path!
+                cfg.rules.append(RoutingRule(rule_type=RuleType.DOMAIN_SUFFIX, value="example.org", target=StreamType.DIRECT))
+                ok2, _ = eng.hot_reload(cfg)
+                self.assertTrue(ok2)
+                self.assertEqual(mock_daemon.call_count, 1)
+                self.assertEqual(eng.api_client.close_all_connections.call_count, 1)
+                self.assertEqual(eng.api_client.flush_fakeip_cache.call_count, 1)
+
+                # Mode switch -> full path again!
+                cfg.routing_mode = RoutingMode.ALL_VPN
+                ok3, _ = eng.hot_reload(cfg)
+                self.assertTrue(ok3)
+                self.assertEqual(mock_daemon.call_count, 2)
+                self.assertEqual(eng.api_client.close_all_connections.call_count, 2)
+
+        # Linux LAN bypass rules (pref 8995) must install even when external_vpn_name is empty (Mode 3 / no VPN)
+        executed: list[list[str]] = []
+
+        def _fake_root(args: list[str], timeout: float = 5.0):
+            executed.append(list(args))
+            return True, ""
+
+        with tempfile.TemporaryDirectory() as td:
+            bf = Path(td) / "backup.json"
+            with (
+                mock.patch.object(rg.sys, "platform", "linux"),
+                mock.patch.object(rg.os, "geteuid", return_value=0, create=True),
+                mock.patch.object(rg, "_backup_file", return_value=bf),
+                mock.patch.object(rg, "_ip_bin", return_value="/usr/sbin/ip"),
+                mock.patch.object(rg, "_write_sysctl", return_value="1"),
+                mock.patch.object(rg, "_is_systemd_resolved_active", return_value=True),
+                mock.patch.object(rg, "_run_root_cmd", side_effect=_fake_root),
+            ):
+                ok_lan, _ = rg.apply_intercept_metrics(
+                    external_vpn_name="",
+                    original_metric=None,
+                    physical_adapter_name="enp3s0",
+                    physical_gateway="192.168.1.1",
+                    tun_name="kotawg0",
+                )
+                self.assertTrue(ok_lan)
+                self.assertIn(
+                    ["/usr/sbin/ip", "-4", "rule", "add", "pref", "8995", "to", "192.168.0.0/16", "lookup", "main"],
+                    executed,
+                )
+                self.assertIn(
+                    ["/usr/sbin/ip", "-4", "rule", "add", "pref", "8995", "to", "224.0.0.0/4", "lookup", "main"],
+                    executed,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

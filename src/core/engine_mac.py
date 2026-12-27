@@ -36,6 +36,7 @@ from network.interface_detector import (
     is_tun_adapter_present,
     list_external_vpn_adapters,
 )
+from network.mtu_helper import compute_auto_mtu
 from network.route_guard import (
     apply_intercept_metrics,
     cleanup_stale_tun_routes,
@@ -125,6 +126,9 @@ class GatewayEngine:
         self._last_vpn_endpoint_cidrs: list[str] = []
         self._last_tun_routes: list[str] = []
         self._cached_ext_vpn_dns: dict[tuple[str, str], list[str]] = {}
+        self.active_mtu: int = 1500
+        self._last_applied_route_key: Optional[tuple] = None
+        self._log_recording: bool = False
 
         self._home_dir = get_app_data_dir() / "mihomo_home"
         self._home_dir.mkdir(parents=True, exist_ok=True)
@@ -143,6 +147,9 @@ class GatewayEngine:
     @property
     def home_dir(self) -> Path:
         return self._home_dir
+
+    def set_log_recording(self, enabled: bool) -> None:
+        self._log_recording = bool(enabled)
 
     def _emit_log(self, level: str, message: str) -> None:
         level_u = level.upper()
@@ -331,6 +338,17 @@ class GatewayEngine:
         )
         self._last_tun_routes = list(tun_routes or [])
 
+        if app_config.auto_mtu:
+            effective_mtu = compute_auto_mtu(
+                routing_mode=app_config.routing_mode,
+                physical_iface=physical_name,
+                external_vpn_iface=ext_vpn.name if ext_vpn else "",
+                external_vpn_desc=ext_vpn.description if ext_vpn else "",
+            )
+        else:
+            effective_mtu = max(576, min(9000, int(app_config.tun_mtu)))
+        self.active_mtu = effective_mtu
+
         if adapter:
             self._emit_log(
                 "INFO",
@@ -363,6 +381,24 @@ class GatewayEngine:
             api_port_override=self.active_api_port,
             mixed_port_override=self.active_mixed_port,
             tun_route_addresses=tun_routes,
+            tun_mtu_override=effective_mtu,
+            log_level="info" if self._log_recording else "warning",
+        )
+
+    def _route_reload_signature(self, app_config: AppConfig, rp: dict[str, Any]) -> tuple:
+        return (
+            app_config.routing_mode.value,
+            int(self.active_mtu),
+            str(rp.get("external_vpn_name") or ""),
+            str(rp.get("physical_adapter_name") or ""),
+            str(rp.get("physical_gateway") or ""),
+            tuple(rp.get("external_vpn_dns") or ()),
+            tuple(sorted(rp.get("vpn_endpoint_cidrs") or ())),
+            bool(rp.get("use_split_slash1", True)),
+            bool(rp.get("smhnr_dns_shield", True)),
+            bool(rp.get("enforce_strong_host", True)),
+            str(rp.get("tun_dns_ip") or ""),
+            tuple(rp.get("tun_routes") or ()),
         )
 
     def _route_params_dict(self, app_config: AppConfig) -> dict[str, Any]:
@@ -395,7 +431,7 @@ class GatewayEngine:
         fp = None
         last_ino = -1
         try:
-            while not stop_evt.wait(8.0):
+            while not stop_evt.wait(30.0):
                 try:
                     st = log_path.stat()
                 except FileNotFoundError:
@@ -551,58 +587,23 @@ class GatewayEngine:
                             daemon=True,
                         ).start()
                     else:
-                        # Fallback: Launch single privileged supervisor via native macOS password dialog
+                        # NEVER invoke osascript / AppleScript password prompts on macOS!
+                        # Ask the user cleanly to enable KotAWG in macOS Login Items & Extensions.
                         self._using_daemon = False
-                        self._using_supervisor = True
-                        for old in ("status.json", "cmd.json", "mihomo.log"):
-                            (self._supervisor_dir / old).unlink(missing_ok=True)
-                        self._cmd_seq = 0
-
-                        self._write_text_atomic(
-                            self._supervisor_dir / "session.json",
-                            json.dumps(session_payload, ensure_ascii=False, indent=2),
+                        self._using_supervisor = False
+                        plist_installed = Path("/Library/LaunchDaemons/com.kotawg.helper.plist").is_file()
+                        if plist_installed:
+                            raise RuntimeError(
+                                "MACOS_HELPER_DISABLED:Системная служба KotAWG отключена в настройках macOS.\n\n"
+                                "Включите KotAWG в разделе «Системные настройки → Основные → "
+                                "Объекты входа и расширения → Разрешить в фоновом режиме», "
+                                "затем нажмите «Старт» ещё раз."
+                            )
+                        raise RuntimeError(
+                            "MACOS_HELPER_DISABLED:Системная служба KotAWG не установлена.\n\n"
+                            "Установите KotAWG через установщик (.pkg) и убедитесь, что KotAWG включён "
+                            "в «Системные настройки → Основные → Объекты входа и расширения»."
                         )
-
-                        self._emit_log("INFO", "Запрос прав администратора macOS для запуска ядра Mihomo и utun...")
-                        shell_cmd = self._build_supervisor_command(self._supervisor_dir)
-                        ok_priv, err_priv = run_privileged_shell(shell_cmd)
-                        if not ok_priv:
-                            if "User canceled" in err_priv or "-128" in err_priv:
-                                raise _StartupCancelledError("Запуск отменён пользователем (отказ ввода пароля администратора).")
-                            raise RuntimeError(f"Не удалось получить права администратора macOS: {err_priv}")
-
-                        deadline = time.monotonic() + 14.0
-                        running_ok = False
-                        last_status: dict[str, Any] = {}
-                        while time.monotonic() < deadline:
-                            if self._stop_event.is_set():
-                                self._send_supervisor_cmd("STOP")
-                                raise _StartupCancelledError("Запуск отменён пользователем.")
-                            last_status = self._read_supervisor_status()
-                            st = str(last_status.get("state") or "")
-                            if st == "running":
-                                running_ok = True
-                                break
-                            if st == "error":
-                                raise RuntimeError(str(last_status.get("message") or "Ошибка запуска Mihomo."))
-                            time.sleep(0.2)
-
-                        if not running_ok:
-                            self._send_supervisor_cmd("STOP")
-                            raise RuntimeError("Истекло время ожидания запуска ядра Mihomo (utun).")
-
-                        route_msg = str(last_status.get("route_msg") or "")
-                        if route_msg:
-                            self._emit_log("INFO" if last_status.get("route_ok", True) else "WARNING", route_msg)
-
-                        self._log_tail_stop.set()
-                        tail_evt = threading.Event()
-                        self._log_tail_stop = tail_evt
-                        threading.Thread(
-                            target=self._tail_supervisor_log,
-                            args=(mihomo_log_path, tail_evt),
-                            daemon=True,
-                        ).start()
 
                 else:
                     # Already running as root — direct execution
@@ -697,6 +698,7 @@ class GatewayEngine:
                     if msg_m:
                         self._emit_log("INFO" if ok_m else "WARNING", msg_m)
 
+                self._last_applied_route_key = self._route_reload_signature(app_config, rp)
                 self._state = GatewayState.RUNNING
                 ver = self.api_client.get_version() or {}
                 ver_str = ver.get("version", "unknown")
@@ -824,6 +826,19 @@ class GatewayEngine:
                 return False, "Операция отменена остановкой шлюза."
 
             rp = self._route_params_dict(app_config)
+            new_sig = self._route_reload_signature(app_config, rp)
+            routes_unchanged = (
+                self._last_applied_route_key is not None
+                and new_sig == self._last_applied_route_key
+            )
+            if routes_unchanged:
+                ok = self.api_client.reload_config(self._runtime_config_path)
+                if ok and not self._stop_event.is_set():
+                    self.api_client.flush_fakeip_cache()
+                    self._emit_log("INFO", "Правила маршрутизации обновлены на лету без сброса активных соединений.")
+                    return True, "Правила обновлены на лету."
+                self._emit_log("ERROR", "Не удалось выполнить hot-reload конфигурации.")
+                return False, "Ошибка hot-reload — перезапустите шлюз."
 
             if self._using_daemon:
                 from core.mac_privileged_supervisor import call_helper_daemon
@@ -833,6 +848,7 @@ class GatewayEngine:
                     resp = call_helper_daemon({"action": "RELOAD_ROUTES", "route_params": rp}, timeout=10.0)
                     if resp and resp.get("route_msg"):
                         self._emit_log("INFO" if resp.get("route_ok", True) else "WARNING", str(resp["route_msg"]))
+                    self._last_applied_route_key = new_sig
                     self.api_client.close_all_connections()
                     self._emit_log("INFO", "Конфигурация и маршруты обновлены на лету (hot-reload + сброс DNS-кэша).")
                     return True, "Конфигурация обновлена без разрыва TUN."
@@ -852,6 +868,7 @@ class GatewayEngine:
                                 self._emit_log("INFO" if st.get("route_ok", True) else "WARNING", route_msg)
                             break
                         time.sleep(0.15)
+                    self._last_applied_route_key = new_sig
                     self.api_client.close_all_connections()
                     self._emit_log("INFO", "Конфигурация и маршруты обновлены на лету (hot-reload + сброс DNS-кэша).")
                     return True, "Конфигурация обновлена без разрыва TUN."
@@ -885,6 +902,7 @@ class GatewayEngine:
                     tun_dns_ip=rp["tun_dns_ip"],
                     tun_routes=rp["tun_routes"],
                 )
+                self._last_applied_route_key = new_sig
                 self.api_client.close_all_connections()
                 if msg_m:
                     self._emit_log("INFO" if ok_m else "WARNING", msg_m)
@@ -923,6 +941,7 @@ class GatewayEngine:
             ):
                 return True, "Шлюз уже остановлен."
 
+            self._last_applied_route_key = None
             self._state = GatewayState.STOPPING
             self._emit_log("INFO", "Выполняется корректная остановка шлюза (Graceful Shutdown)...")
 

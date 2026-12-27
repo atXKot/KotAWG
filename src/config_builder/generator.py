@@ -249,6 +249,8 @@ def generate_mihomo_config(
     api_port_override: Optional[int] = None,
     mixed_port_override: Optional[int] = None,
     tun_route_addresses: Optional[list[str]] = None,
+    tun_mtu_override: Optional[int] = None,
+    log_level: str = "warning",
     render_yaml: bool = True,
 ) -> GeneratedConfigResult:
     """Build a loop-free, zero-DNS-leak Mihomo config for 3 operating modes.
@@ -528,7 +530,8 @@ def generate_mihomo_config(
         rules.append(f"MATCH,{match_target}")
 
     use_strict_route = not app_config.intercept_external_vpn
-    effective_mtu = max(576, min(9000, int(app_config.tun_mtu)))
+    raw_mtu_val = tun_mtu_override if tun_mtu_override is not None else app_config.tun_mtu
+    effective_mtu = max(576, min(9000, int(raw_mtu_val)))
 
     # CRITICAL Anti-Poisoning dns-hijack:
     # Always use explicit targeted dns-hijack excluding Amnezia's active upstream DNS IP(s)
@@ -571,8 +574,13 @@ def generate_mihomo_config(
         "auto-route": True,
         "auto-detect-interface": not bool(physical_interface),
         "strict-route": use_strict_route,
+        "endpoint-independent-nat": True,
         "mtu": effective_mtu,
     }
+    if sys.platform.startswith("linux"):
+        # Enable Linux TUN Generic Segmentation Offload for 2-4x higher throughput & lower CPU
+        tun_section["gso"] = True
+        tun_section["gso-max-size"] = 65536
     if app_config.intercept_external_vpn and app_config.use_split_slash1_routes:
         if sys.platform == "darwin":
             # On macOS (BSD routing table), use dynamically computed non-colliding CIDRs
@@ -599,22 +607,33 @@ def generate_mihomo_config(
     has_any_vpn_rules = any(
         r.enabled and r.target in (StreamType.TUNNEL_1, StreamType.TUNNEL_2) for r in effective_rules
     )
-    find_process_mode = (
-        "off"
-        if (mode == RoutingMode.ALL_DIRECT and not has_custom_process_rules and not (app_config.intercept_external_vpn and has_any_vpn_rules))
-        else "strict"
+    has_vpn_endpoints = bool(server_exclude_cidrs)
+    needs_process_matching = (
+        has_custom_process_rules
+        or (mode != RoutingMode.ALL_DIRECT and not t1_ready and app_config.ai_killswitch_when_offline)
+        or (
+            app_config.intercept_external_vpn
+            and t1_ready
+            and not has_vpn_endpoints
+            and (mode != RoutingMode.ALL_DIRECT or has_any_vpn_rules)
+        )
     )
+    find_process_mode = "strict" if needs_process_matching else "off"
+    effective_log_level = str(log_level or "warning").strip().lower()
+    if effective_log_level not in ("silent", "error", "warning", "info", "debug"):
+        effective_log_level = "warning"
     cfg: dict[str, Any] = {
         "mixed-port": effective_mixed_port,
         "allow-lan": allow_lan,
         "bind-address": "*" if allow_lan else "127.0.0.1",
         "mode": "rule",
-        "log-level": "warning",
+        "log-level": effective_log_level,
         "ipv6": False,
         "unified-delay": True,
         "tcp-concurrent": bool(app_config.tcp_concurrent),
         "find-process-mode": find_process_mode,
         "geodata-mode": bool(has_geodata),
+        "geodata-loader": "memconservative",
         "external-controller": f"127.0.0.1:{effective_api_port}",
         "secret": api_secret,
         "profile": {
@@ -625,8 +644,9 @@ def generate_mihomo_config(
             "enable": True,
             "force-dns-mapping": True,
             "parse-pure-ip": True,
+            "skip-dst-address": list(PRIVATE_SUBNETS),
             "sniff": {
-                "HTTP": {"ports": [80, "8080-8880"], "override-destination": override_dest},
+                "HTTP": {"ports": [80, 8080, 8880], "override-destination": override_dest},
                 "TLS": {"ports": [443, 8443], "override-destination": override_dest},
                 "QUIC": {"ports": [443, 8443], "override-destination": override_dest},
             },
@@ -641,6 +661,7 @@ def generate_mihomo_config(
     if allow_lan:
         lan_token = (api_secret or "kotawg-lan-auth")[:24]
         cfg["authentication"] = [f"kotawg:{lan_token}"]
+        cfg["lan-allowed-ips"] = ["127.0.0.1/32", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
 
     if physical_interface:
         cfg["interface-name"] = physical_interface

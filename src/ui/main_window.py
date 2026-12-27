@@ -58,6 +58,7 @@ from core.ws_streams import (
     StreamTrafficSnapshot,
 )
 from network.interface_detector import NetworkAdapterInfo
+from network.mtu_helper import compute_auto_mtu
 from ui.pages.about_page import AboutPage
 from ui.pages.dashboard_page import DashboardPage
 from ui.pages.diagnostics_page import DiagnosticsPage
@@ -95,6 +96,14 @@ class EnvRefreshWorker(QThread):
             env["core_version"] = core_ver
             env["core_binary_path"] = str(core_bin) if core_bin else ""
             env["geodata_status"] = get_geodata_status(self._engine.home_dir)
+            phys_ad = env.get("physical_adapter")
+            vpn_ad = env.get("active_external_vpn")
+            env["computed_auto_mtu"] = compute_auto_mtu(
+                routing_mode=self._config.routing_mode,
+                physical_iface=phys_ad.name if isinstance(phys_ad, NetworkAdapterInfo) else "",
+                external_vpn_iface=vpn_ad.name if isinstance(vpn_ad, NetworkAdapterInfo) else "",
+                external_vpn_desc=vpn_ad.description if isinstance(vpn_ad, NetworkAdapterInfo) else "",
+            )
             self.env_ready.emit(env)
         except Exception as exc:
             logger.debug("EnvRefreshWorker error: %s", exc)
@@ -296,6 +305,9 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._setup_tray()
         self._apply_theme(self._config.theme)
+        app = QApplication.instance()
+        if app is not None:
+            app.applicationStateChanged.connect(self._on_app_state_changed)
         self._refresh_environment_async(force_refresh=True)
         self._start_external_vpn_watcher()
 
@@ -474,6 +486,7 @@ class MainWindow(QMainWindow):
         )
         self._dashboard_page.ping_requested.connect(self._on_ping_requested)
         self._dashboard_page.elevate_requested.connect(self._on_elevate_requested)
+        self._dashboard_page.auto_mtu_toggled.connect(self._on_auto_mtu_toggled)
         self._dashboard_page.mtu_edited.connect(self._on_dashboard_mtu_edited)
         self._dashboard_page.mtu_changed.connect(self._on_dashboard_mtu_changed)
         self._dashboard_page.update_geodata_requested.connect(self._on_update_geodata_requested)
@@ -483,8 +496,12 @@ class MainWindow(QMainWindow):
         self._dashboard_page.stats_period_changed.connect(self._refresh_traffic_stats_ui)
         self._dashboard_page.stats_reset_requested.connect(self._on_reset_traffic_stats)
 
-        # Immediately hydrate saved MTU and GeoData URLs on startup (before async env refresh finishes)
-        self._dashboard_page.set_mtu_value(self._config.tun_mtu)
+        # Immediately hydrate saved MTU (or Auto MTU) and GeoData URLs on startup
+        self._dashboard_page.set_auto_mtu_state(
+            self._config.auto_mtu,
+            self._compute_current_auto_mtu(),
+            self._config.tun_mtu,
+        )
         self._dashboard_page.set_geodata_urls(self._config.geoip_url, self._config.geosite_url)
         self._refresh_traffic_stats_ui()
 
@@ -640,6 +657,11 @@ class MainWindow(QMainWindow):
 
         phys_name = self._engine.active_adapter.name if self._engine.active_adapter else self._config.selected_interface
         self._dashboard_page.refresh_stream_descriptions(self._config, phys_name, self._detected_external_vpn)
+        self._dashboard_page.set_auto_mtu_state(
+            self._config.auto_mtu,
+            self._compute_current_auto_mtu(),
+            self._config.tun_mtu,
+        )
         self._diagnostics_page.append_log("INFO", f"Выбран режим маршрутизации: {mode.title_ru}")
 
         if self._engine.state == GatewayState.RUNNING:
@@ -785,12 +807,45 @@ class MainWindow(QMainWindow):
             else f"Не найдено: {', '.join(missing)} — нажмите «Обновить»"
         )
 
+    def _compute_current_auto_mtu(self) -> int:
+        phys_ad = self._engine.active_adapter or self._cached_env.get("physical_adapter")
+        vpn_ad = self._engine.active_external_vpn or self._detected_external_vpn or self._cached_env.get("active_external_vpn")
+        return compute_auto_mtu(
+            routing_mode=self._config.routing_mode,
+            physical_iface=phys_ad.name if isinstance(phys_ad, NetworkAdapterInfo) else "",
+            external_vpn_iface=vpn_ad.name if isinstance(vpn_ad, NetworkAdapterInfo) else "",
+            external_vpn_desc=vpn_ad.description if isinstance(vpn_ad, NetworkAdapterInfo) else "",
+        )
+
+    def _on_auto_mtu_toggled(self, enabled: bool) -> None:
+        self._config.auto_mtu = bool(enabled)
+        auto_val = self._compute_current_auto_mtu()
+        self._dashboard_page.set_auto_mtu_state(self._config.auto_mtu, auto_val, self._config.tun_mtu)
+        self._store.save(self._config)
+        if self._config.auto_mtu:
+            self._diagnostics_page.append_log(
+                "INFO",
+                f"Включена автоподстройка MTU (текущий расчёт: {auto_val} байт).",
+            )
+        else:
+            self._diagnostics_page.append_log(
+                "INFO",
+                f"Автоподстройка MTU отключена — используется ручное значение MTU = {self._config.tun_mtu} байт.",
+            )
+        if self._engine.state == GatewayState.RUNNING:
+            self._hot_reload_gateway()
+        self._refresh_routing_yaml_tab()
+
     def _on_dashboard_mtu_edited(self, mtu: int) -> None:
+        if self._config.auto_mtu:
+            return
         # Keep in-memory MTU updated without hammering disk or hidden YAML editor on every keystroke
         self._config.tun_mtu = mtu
         self._config.tun_mtu_user_set = True
 
     def _on_dashboard_mtu_changed(self, mtu: int) -> None:
+        if self._config.auto_mtu:
+            return
         self._config.tun_mtu = mtu
         self._config.tun_mtu_user_set = True
         self._store.save(self._config)
@@ -1291,10 +1346,11 @@ class MainWindow(QMainWindow):
                     msg,
                 )
                 return
-        cur_mtu = self._dashboard_page.current_mtu()
-        if cur_mtu != self._config.tun_mtu:
-            self._config.tun_mtu = cur_mtu
-            self._config.tun_mtu_user_set = True
+        if not self._config.auto_mtu:
+            cur_mtu = self._dashboard_page.current_mtu()
+            if cur_mtu != self._config.tun_mtu:
+                self._config.tun_mtu = cur_mtu
+                self._config.tun_mtu_user_set = True
         self._store.save(self._config)
         self._set_ui_state(GatewayState.STARTING, "Поднятие KotAWG и настройка перехвата маршрутов...")
         worker = GatewayActionWorker(self._engine, "start", copy.deepcopy(self._config), self)
@@ -1388,6 +1444,11 @@ class MainWindow(QMainWindow):
                 ext = self._engine.active_external_vpn.name if self._engine.active_external_vpn else ""
                 ext_dns = self._engine.active_external_vpn.dns_servers if self._engine.active_external_vpn else []
                 self._set_ui_state(GatewayState.RUNNING, self._format_running_detail())
+                self._dashboard_page.set_auto_mtu_state(
+                    self._config.auto_mtu,
+                    int(getattr(self._engine, "active_mtu", self._compute_current_auto_mtu())),
+                    self._config.tun_mtu,
+                )
                 self._start_telemetry_workers()
                 if (sys.platform == "darwin" or sys.platform.startswith("linux")) and hasattr(self, "_mac_sleep_watch_timer"):
                     self._sleep_watch_wall = time.time()
@@ -1402,12 +1463,40 @@ class MainWindow(QMainWindow):
                     has_geodata=bool(self._cached_env.get("has_geodata", True)),
                 )
             else:
-                self._set_ui_state(GatewayState.ERROR, message)
-                QMessageBox.critical(
-                    self,
-                    "Gateway Startup Error" if get_language() == "en" else "Ошибка запуска шлюза",
-                    message,
-                )
+                if message.startswith("MACOS_HELPER_DISABLED:"):
+                    clean_msg = message.split(":", 1)[1].strip()
+                    self._set_ui_state(GatewayState.STOPPED, clean_msg.splitlines()[0])
+                    en = get_language() == "en"
+                    box = QMessageBox(self)
+                    box.setIcon(QMessageBox.Icon.Warning)
+                    box.setWindowTitle("KotAWG Service Disabled" if en else "Служба KotAWG отключена")
+                    box.setText(
+                        "KotAWG background service is disabled in macOS Settings.\n\n"
+                        "Enable KotAWG in System Settings → General → Login Items & Extensions → "
+                        "Allow in the Background, then click Start again."
+                        if en
+                        else clean_msg
+                    )
+                    open_btn = box.addButton(
+                        "Open Login Items" if en else "Открыть Объекты входа",
+                        QMessageBox.ButtonRole.AcceptRole,
+                    )
+                    box.addButton(QMessageBox.StandardButton.Close)
+                    box.exec()
+                    if box.clickedButton() is open_btn:
+                        from PySide6.QtCore import QUrl
+                        from PySide6.QtGui import QDesktopServices
+
+                        QDesktopServices.openUrl(
+                            QUrl("x-apple.systempreferences:com.apple.LoginItems-Settings.extension")
+                        )
+                else:
+                    self._set_ui_state(GatewayState.ERROR, message)
+                    QMessageBox.critical(
+                        self,
+                        "Gateway Startup Error" if get_language() == "en" else "Ошибка запуска шлюза",
+                        message,
+                    )
         elif action == "stop":
             self._stop_telemetry_workers(blocking=False)
             en = get_language() == "en"
@@ -1449,6 +1538,11 @@ class MainWindow(QMainWindow):
                 ext = self._engine.active_external_vpn.name if self._engine.active_external_vpn else ""
                 ext_dns = self._engine.active_external_vpn.dns_servers if self._engine.active_external_vpn else []
                 self._set_ui_state(GatewayState.RUNNING, self._format_running_detail())
+                self._dashboard_page.set_auto_mtu_state(
+                    self._config.auto_mtu,
+                    int(getattr(self._engine, "active_mtu", self._compute_current_auto_mtu())),
+                    self._config.tun_mtu,
+                )
                 self._routing_page.set_runtime_context(
                     phys,
                     True,
@@ -1469,12 +1563,18 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(build_app_icon(active=(state == GatewayState.RUNNING)))
 
     def _is_dashboard_foreground(self) -> bool:
+        app = QApplication.instance()
+        app_active = (app is None) or (app.applicationState() == Qt.ApplicationState.ApplicationActive)
         return bool(
-            self.isVisible()
+            app_active
+            and self.isVisible()
             and self.isActiveWindow()
             and not self.isMinimized()
             and self._stack.currentWidget() is self._dashboard_page
         )
+
+    def _on_app_state_changed(self, _state) -> None:
+        self._sync_telemetry_power_mode()
 
     def _sync_telemetry_power_mode(self) -> None:
         fg = self._is_dashboard_foreground()
@@ -1524,6 +1624,8 @@ class MainWindow(QMainWindow):
                 w.finished.connect(lambda lw=w: self._retiring_workers.discard(lw))
 
     def _on_log_recording_toggled(self, recording: bool) -> None:
+        if hasattr(self._engine, "set_log_recording"):
+            self._engine.set_log_recording(recording)
         if recording:
             self._start_log_worker()
         else:
@@ -1647,6 +1749,7 @@ class MainWindow(QMainWindow):
             external_vpn_interface=ext_name,
             external_vpn_dns=ext_dns,
             physical_gateway=phys_gw,
+            tun_mtu_override=self._compute_current_auto_mtu() if self._config.auto_mtu else self._config.tun_mtu,
         )
         return gen.yaml_text
 
@@ -1822,6 +1925,12 @@ class MainWindow(QMainWindow):
             return
         self._shutdown_done = True
         self._reload_pending = False
+        app = QApplication.instance()
+        if app is not None:
+            try:
+                app.applicationStateChanged.disconnect(self._on_app_state_changed)
+            except Exception:
+                pass
         # Stop all periodic & recovery timers immediately so nothing restarts during shutdown
         for timer_attr in (
             "_core_auto_check_timer",
@@ -1889,7 +1998,7 @@ class MainWindow(QMainWindow):
             self._engine.stop()
         self._engine.api_client.close()
         self._traffic_stats.save(force=True)
-        if self._dashboard_page.current_mtu() != self._config.tun_mtu:
+        if not self._config.auto_mtu and self._dashboard_page.current_mtu() != self._config.tun_mtu:
             self._config.tun_mtu = self._dashboard_page.current_mtu()
             self._config.tun_mtu_user_set = True
         self._store.save(self._config)

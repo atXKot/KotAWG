@@ -8,6 +8,7 @@ from typing import Optional
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QIntValidator, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QFrame,
@@ -204,6 +205,7 @@ class DashboardPage(QWidget):
     refresh_adapters_requested = Signal()
     ping_requested = Signal(object)  # StreamType
     elevate_requested = Signal()
+    auto_mtu_toggled = Signal(bool)
     mtu_edited = Signal(int)
     mtu_changed = Signal(int)
     update_geodata_requested = Signal()
@@ -220,6 +222,9 @@ class DashboardPage(QWidget):
         self._palette = palette
         self._updating_combos = False
         self._current_mode = RoutingMode.SPLIT_RU_VPN
+        self._auto_mtu_enabled = True
+        self._auto_mtu_value = 1500
+        self._manual_mtu_value = 1500
         self._last_applied_mtu = 1500
         self._geoip_url = DEFAULT_GEOIP_URL
         self._geosite_url = DEFAULT_GEOSITE_URL
@@ -475,31 +480,35 @@ class DashboardPage(QWidget):
         tools_vbox.setContentsMargins(16, 13, 16, 13)
         tools_vbox.setSpacing(10)
 
-        # Row 1: YAML MTU quick control (automatically wraps via FlowLayout on narrow widths)
+        # Row 1: YAML MTU quick control + Auto MTU checkbox (wraps cleanly via FlowLayout)
         mtu_flow = FlowLayout(margin=0, h_spacing=8, v_spacing=8)
 
-        mtu_lbl = QLabel("MTU (tun.mtu):")
-        mtu_lbl.setStyleSheet("font-weight: 700;")
-        mtu_flow.addWidget(mtu_lbl)
+        self._mtu_lbl = QLabel("MTU (tun.mtu):")
+        self._mtu_lbl.setStyleSheet("font-weight: 700;")
+        mtu_flow.addWidget(self._mtu_lbl)
 
+        self._mtu_int_validator = QIntValidator(576, 9000, self)
         self._mtu_edit = QLineEdit("1500")
-        self._mtu_edit.setValidator(QIntValidator(576, 9000, self))
+        self._mtu_edit.setValidator(self._mtu_int_validator)
         self._mtu_edit.setMaxLength(4)
         self._mtu_edit.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._mtu_edit.setPlaceholderText("576–9000")
         self._mtu_edit.setFixedWidth(104)
         self._mtu_edit.setFixedHeight(34)
         self._mtu_edit.setToolTip(
-            "Кликните и введите любое значение MTU вручную (576–9000, по умолчанию 1500) или выберите пресет справа."
+            "Кликните и введите любое значение MTU вручную (576–9000) или выберите пресет справа."
         )
         self._mtu_edit.textEdited.connect(self._on_mtu_text_edited)
         self._mtu_edit.editingFinished.connect(self._on_mtu_editing_finished)
         self._mtu_edit.returnPressed.connect(self._on_apply_mtu_btn_clicked)
         mtu_flow.addWidget(self._mtu_edit)
 
-        self._mtu_unit_lbl = QLabel("байт (вручную 576–9000)")
-        self._mtu_unit_lbl.setObjectName("MutedLabel")
-        mtu_flow.addWidget(self._mtu_unit_lbl)
+        self._auto_mtu_chk = QCheckBox(tr("dash_mtu_auto"))
+        self._auto_mtu_chk.setChecked(True)
+        self._auto_mtu_chk.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._auto_mtu_chk.setToolTip(tr("dash_mtu_auto_tip"))
+        self._auto_mtu_chk.toggled.connect(self._on_auto_mtu_toggled)
+        mtu_flow.addWidget(self._auto_mtu_chk)
 
         self._mtu_preset_btns: dict[int, QPushButton] = {}
         for preset_val in (1280, 1376, 1400, 1500):
@@ -640,11 +649,17 @@ class DashboardPage(QWidget):
         self._ext_lbl.setText(tr("dash_vpn_label"))
         self._nic_lbl.setText(tr("dash_phys_label"))
         self._refresh_btn.setText("↻ Refresh" if is_en else "↻ Обновить")
-        self._mtu_unit_lbl.setText("bytes (manual 576–9000)" if is_en else "байт (вручную 576–9000)")
+        self._mtu_lbl.setText(tr("dash_mtu_label"))
+        self._auto_mtu_chk.setText(tr("dash_mtu_auto"))
+        self._auto_mtu_chk.setToolTip(tr("dash_mtu_auto_tip"))
         self._mtu_edit.setToolTip(
-            "Click and type any custom MTU (576–9000, default 1500) or pick a preset button."
-            if is_en
-            else "Кликните и введите любое значение MTU вручную (576–9000, по умолчанию 1500) или выберите пресет справа."
+            tr("dash_mtu_auto_tip")
+            if self._auto_mtu_enabled
+            else (
+                "Click and type any custom MTU (576–9000) or pick a preset button."
+                if is_en
+                else "Кликните и введите любое значение MTU вручную (576–9000) или выберите пресет справа."
+            )
         )
         self._mtu_apply_btn.setText(tr("dash_mtu_apply"))
         self._geo_lbl.setText(tr("dash_geo_label"))
@@ -900,6 +915,19 @@ class DashboardPage(QWidget):
 
     def _refresh_mtu_styles(self) -> None:
         p = self._palette
+        if self._auto_mtu_enabled:
+            self._mtu_edit.setStyleSheet(
+                f"QLineEdit {{ background-color: {p.bg_card_alt}; color: {p.text_muted}; "
+                f"border: 1px solid {p.border}; border-radius: 8px; "
+                f"padding: 4px 10px; font-weight: 600; font-size: 14px; }}"
+            )
+            for btn in self._mtu_preset_btns.values():
+                btn.setStyleSheet(
+                    f"QPushButton {{ background-color: transparent; color: {p.text_muted}; "
+                    f"border: 1px solid {p.border}; border-radius: 8px; font-weight: 500; }}"
+                )
+            return
+
         self._mtu_edit.setStyleSheet(
             f"QLineEdit {{ background-color: {p.bg_input}; color: {p.text_primary}; "
             f"border: 1.5px solid {p.border_strong}; border-radius: 8px; "
@@ -964,8 +992,64 @@ class DashboardPage(QWidget):
         except ValueError:
             return self._last_applied_mtu
 
-    def _on_mtu_text_edited(self, text: str) -> None:
+    def _on_auto_mtu_toggled(self, checked: bool) -> None:
         if self._updating_combos:
+            return
+        self.set_auto_mtu_state(bool(checked), self._auto_mtu_value, self._manual_mtu_value)
+        self.auto_mtu_toggled.emit(bool(checked))
+
+    def set_auto_mtu_state(
+        self,
+        enabled: bool,
+        effective_mtu: int,
+        manual_mtu: Optional[int] = None,
+    ) -> None:
+        """Apply Auto MTU checkbox state: dimmed '(XXXX)' when enabled, editable manual value when unchecked."""
+        self._auto_mtu_enabled = bool(enabled)
+        self._auto_mtu_value = max(576, min(9000, int(effective_mtu)))
+        if manual_mtu is not None:
+            m_val = max(576, min(9000, int(manual_mtu)))
+            self._manual_mtu_value = m_val
+            self._last_applied_mtu = m_val
+
+        self._auto_mtu_chk.blockSignals(True)
+        self._auto_mtu_chk.setChecked(self._auto_mtu_enabled)
+        self._auto_mtu_chk.blockSignals(False)
+
+        self._mtu_edit.blockSignals(True)
+        if self._auto_mtu_enabled:
+            self._mtu_edit.setValidator(None)
+            self._mtu_edit.setMaxLength(10)
+            self._mtu_edit.setEnabled(False)
+            self._mtu_edit.setText(f"({self._auto_mtu_value})")
+        else:
+            self._mtu_edit.setEnabled(True)
+            self._mtu_edit.setMaxLength(4)
+            self._mtu_edit.setValidator(self._mtu_int_validator)
+            if not self._mtu_edit.hasFocus():
+                self._mtu_edit.setText(str(self._manual_mtu_value))
+        self._mtu_edit.blockSignals(False)
+
+        for btn in self._mtu_preset_btns.values():
+            btn.setEnabled(not self._auto_mtu_enabled)
+        self._mtu_apply_btn.setEnabled(not self._auto_mtu_enabled)
+        is_en = get_language() == "en"
+        self._mtu_edit.setToolTip(
+            tr("dash_mtu_auto_tip")
+            if self._auto_mtu_enabled
+            else (
+                "Click and type any custom MTU (576–9000) or pick a preset button."
+                if is_en
+                else "Кликните и введите любое значение MTU вручную (576–9000) или выберите пресет справа."
+            )
+        )
+        self._refresh_mtu_styles()
+
+    def is_auto_mtu_enabled(self) -> bool:
+        return self._auto_mtu_enabled
+
+    def _on_mtu_text_edited(self, text: str) -> None:
+        if self._updating_combos or self._auto_mtu_enabled:
             return
         digits = "".join(ch for ch in text if ch.isdigit())
         if not digits:
@@ -975,13 +1059,15 @@ class DashboardPage(QWidget):
         except ValueError:
             return
         if 576 <= val <= 9000:
+            self._manual_mtu_value = val
             self._refresh_mtu_styles()
             self.mtu_edited.emit(val)
 
     def _on_mtu_editing_finished(self) -> None:
-        if self._updating_combos:
+        if self._updating_combos or self._auto_mtu_enabled:
             return
         val = self._parse_mtu_text()
+        self._manual_mtu_value = val
         self._mtu_edit.blockSignals(True)
         self._mtu_edit.setText(str(val))
         self._mtu_edit.blockSignals(False)
@@ -990,10 +1076,15 @@ class DashboardPage(QWidget):
             self.mtu_changed.emit(val)
 
     def _on_apply_mtu_btn_clicked(self) -> None:
+        if self._auto_mtu_enabled:
+            return
         self._apply_mtu_value(self._parse_mtu_text())
 
     def _apply_mtu_value(self, value: int) -> None:
+        if self._auto_mtu_enabled:
+            return
         val = max(576, min(9000, int(value)))
+        self._manual_mtu_value = val
         self._mtu_edit.blockSignals(True)
         self._mtu_edit.setText(str(val))
         self._mtu_edit.blockSignals(False)
@@ -1004,16 +1095,21 @@ class DashboardPage(QWidget):
             self.mtu_changed.emit(val)
 
     def set_mtu_value(self, value: int) -> None:
+        val = max(576, min(9000, int(value)))
+        self._manual_mtu_value = val
+        self._last_applied_mtu = val
+        if self._auto_mtu_enabled:
+            return
         if self._mtu_edit.hasFocus():
             return
-        val = max(576, min(9000, int(value)))
         self._mtu_edit.blockSignals(True)
         self._mtu_edit.setText(str(val))
         self._mtu_edit.blockSignals(False)
-        self._last_applied_mtu = val
         self._refresh_mtu_styles()
 
     def current_mtu(self) -> int:
+        if self._auto_mtu_enabled:
+            return self._manual_mtu_value
         return self._parse_mtu_text()
 
     def set_geodata_urls(self, geoip_url: str, geosite_url: str) -> None:
@@ -1107,7 +1203,8 @@ class DashboardPage(QWidget):
                 ext_sel = idx
         self._ext_combo.setCurrentIndex(ext_sel)
 
-        self.set_mtu_value(config.tun_mtu)
+        computed_auto_mtu = int(env_info.get("computed_auto_mtu") or config.tun_mtu)
+        self.set_auto_mtu_state(config.auto_mtu, computed_auto_mtu, config.tun_mtu)
         self.set_geodata_urls(config.geoip_url, config.geosite_url)
 
         self._updating_combos = False

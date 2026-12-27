@@ -39,6 +39,7 @@ a = Analysis(
         "requests",
         "core.app_updater",
         "network.amnezia_guard",
+        "network.mtu_helper",
         "version",
         "utils.logger_linux",
         "utils.privileges_linux",

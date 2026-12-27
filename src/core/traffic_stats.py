@@ -16,7 +16,7 @@ logger = logging.getLogger("netgate.traffic_stats")
 
 RETENTION_SECONDS = 31 * 24 * 3600  # 31 days
 MINUTE_TIER_SECONDS = 2 * 3600  # Keep 1-minute resolution for the last 2 hours (<=120 buckets)
-SAVE_INTERVAL_SEC = 60.0
+SAVE_INTERVAL_SEC = 300.0  # 5 min periodic flush (force=True always saves on shutdown/reset)
 
 PeriodKey = Literal["1h", "1d", "1m"]
 

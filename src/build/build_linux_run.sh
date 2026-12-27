@@ -109,7 +109,7 @@ if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
     echo "KotAWG ${APP_VERSION} Universal Linux x86_64 Installer"
     echo "Usage:"
     echo "  chmod +x $(basename "$0") && ./$(basename "$0")            Install or upgrade KotAWG"
-    echo "  ./$(basename "$0") --clean                                 Clean install (remove old binaries/cache, keep user settings)"
+    echo "  ./$(basename "$0") --clean                                 Clean install (wipe old binaries, cache, and user settings)"
     echo "  ./$(basename "$0") --uninstall                             Uninstall KotAWG"
     exit 0
 fi
@@ -148,8 +148,20 @@ if [ -x "${INSTALL_DIR}/KotAWG" ]; then
 fi
 rm -f "${SOCK_PATH}"
 if [ "${CLEAN_INSTALL}" -eq 1 ]; then
-    echo "==> Clean install requested: removing previous binaries and /var/lib/kotawg (preserving ~/.config/KotAWG)..."
+    echo "==> Clean install requested: removing previous binaries, /var/lib/kotawg, and user settings..."
     rm -rf "${INSTALL_DIR}" /var/lib/kotawg
+    TARGET_USER="${SUDO_USER:-}"
+    if [ -z "${TARGET_USER}" ] && [ -n "${PKEXEC_UID:-}" ]; then
+        TARGET_USER="$(getent passwd "${PKEXEC_UID}" | cut -d: -f1 || true)"
+    fi
+    if [ -n "${TARGET_USER}" ]; then
+        TARGET_HOME="$(getent passwd "${TARGET_USER}" | cut -d: -f6 || true)"
+        if [ -n "${TARGET_HOME}" ] && [ -d "${TARGET_HOME}/.config/KotAWG" ]; then
+            rm -rf "${TARGET_HOME}/.config/KotAWG"
+        fi
+    elif [ -d "${HOME:-/root}/.config/KotAWG" ]; then
+        rm -rf "${HOME:-/root}/.config/KotAWG"
+    fi
 fi
 
 TMP_EXTRACT="$(mktemp -d /tmp/kotawg_install.XXXXXX)"

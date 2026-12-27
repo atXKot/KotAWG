@@ -79,16 +79,30 @@ class BigCatLogoWidget(QWidget):
         self._palette = palette
         self._time = 0.0
         self._win_filter_installed = False
+        self._app_state_connected = False
+        self._mascot_scaled_pm = None
         self.setFixedSize(270, 270)
 
         self._timer = QTimer(self)
         self._timer.setInterval(50)  # Smooth 20 FPS ONLY while About page is visible AND window is focused
         self._timer.timeout.connect(self._on_tick)
 
-    def _sync_timer(self) -> None:
+    def _is_window_foreground(self) -> bool:
+        if not self.isVisible():
+            return False
         win = self.window()
-        win_active = bool(win is not None and win.isActiveWindow() and not win.isMinimized())
-        if self.isVisible() and win_active:
+        if win is None or not win.isVisible() or win.isMinimized() or not win.isActiveWindow():
+            return False
+        app = QApplication.instance()
+        if app is not None and app.applicationState() != Qt.ApplicationState.ApplicationActive:
+            return False
+        return True
+
+    def _on_app_state_changed(self, _state) -> None:
+        self._sync_timer()
+
+    def _sync_timer(self) -> None:
+        if self._is_window_foreground():
             if not self._timer.isActive():
                 self._timer.start()
         elif self._timer.isActive():
@@ -99,6 +113,8 @@ class BigCatLogoWidget(QWidget):
             QEvent.Type.WindowActivate,
             QEvent.Type.WindowDeactivate,
             QEvent.Type.WindowStateChange,
+            QEvent.Type.Hide,
+            QEvent.Type.Show,
         ):
             self._sync_timer()
         return super().eventFilter(watched, event)
@@ -110,6 +126,11 @@ class BigCatLogoWidget(QWidget):
             if win is not None and win is not self:
                 win.installEventFilter(self)
                 self._win_filter_installed = True
+        if not self._app_state_connected:
+            app = QApplication.instance()
+            if app is not None:
+                app.applicationStateChanged.connect(self._on_app_state_changed)
+                self._app_state_connected = True
         self._sync_timer()
 
     def hideEvent(self, event) -> None:
@@ -121,8 +142,7 @@ class BigCatLogoWidget(QWidget):
         self.update()
 
     def _on_tick(self) -> None:
-        win = self.window()
-        if not self.isVisible() or (win is not None and (win.isMinimized() or not win.isActiveWindow())):
+        if not self._is_window_foreground():
             self._timer.stop()
             return
         self._time += 0.05
@@ -178,13 +198,15 @@ class BigCatLogoWidget(QWidget):
             self._mascot_pm = _load_mascot_pixmap()
         if not self._mascot_pm.isNull():
             bob = math.sin(t * 2.2) * 2.0
-            diam = radius * 2.04
-            scaled = self._mascot_pm.scaled(
-                int(diam),
-                int(diam),
-                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                Qt.TransformationMode.SmoothTransformation,
-            )
+            diam = int(radius * 2.04)
+            if self._mascot_scaled_pm is None:
+                self._mascot_scaled_pm = self._mascot_pm.scaled(
+                    diam,
+                    diam,
+                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            scaled = self._mascot_scaled_pm
             painter.drawPixmap(
                 QPointF(cx - scaled.width() / 2.0, cy - scaled.height() / 2.0 + bob),
                 scaled,

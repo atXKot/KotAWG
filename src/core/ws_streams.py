@@ -665,7 +665,7 @@ class ExternalVpnWatcher(QThread):
         self._stop_evt = threading.Event()
         self._wake_evt = threading.Event()
         self._force_rescan = threading.Event()
-        self._last_key: Optional[tuple[str, str, str, int, str, str]] = None
+        self._last_key: Optional[tuple[str, str, str, int, str, str, tuple[str, ...]]] = None
         self._last_phys_key: Optional[tuple[str, str, str]] = None
 
     def set_preferred_name(self, preferred_name: str) -> None:
@@ -699,7 +699,11 @@ class ExternalVpnWatcher(QThread):
         return tuple(sig)
 
     def run(self) -> None:
-        from network.interface_detector import detect_active_physical_adapter, list_network_adapters
+        from network.interface_detector import (
+            detect_active_physical_adapter,
+            detect_vpn_process_endpoints,
+            list_network_adapters,
+        )
 
         listener = _OsNetworkChangeListener(self._wake_evt)
         event_driven = listener.start()
@@ -760,6 +764,12 @@ class ExternalVpnWatcher(QThread):
                             pending_handshake = False
 
                         primary_dns = adapter.dns_servers[0] if (adapter and adapter.dns_servers) else ""
+                        ep_sig: tuple[str, ...] = ()
+                        if adapter is not None:
+                            try:
+                                ep_sig = tuple(sorted(detect_vpn_process_endpoints()))
+                            except Exception:
+                                ep_sig = ()
                         cur_key = (
                             (
                                 adapter.name,
@@ -768,6 +778,7 @@ class ExternalVpnWatcher(QThread):
                                 adapter.interface_index,
                                 primary_dns,
                                 adapter.description,
+                                ep_sig,
                             )
                             if adapter
                             else None

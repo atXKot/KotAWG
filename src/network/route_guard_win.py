@@ -580,6 +580,40 @@ def apply_intercept_metrics(
     )
     merged_dns_pfxs = list(dict.fromkeys(prev_dns_pfxs + vpn_dns_prefixes))
 
+    # Kernel-level LAN supernet bypass on the physical NIC (beats KotAWG /1 routes while preserving
+    # any /24 On-Link ICS subnet such as 192.168.137.0/24 on a second NIC by Longest Prefix Match!).
+    # Only add the RFC1918 supernet matching physical_gateway AND never colliding with VPN DNS subnets.
+    lan_bypass_pfxs: list[str] = []
+    if use_split_slash1 and clean_gw:
+        try:
+            gw_ip = ipaddress.ip_address(clean_gw)
+            vpn_dns_objs = []
+            for d_raw in (external_vpn_dns or []):
+                try:
+                    vpn_dns_objs.append(ipaddress.ip_address(str(d_raw).strip()))
+                except ValueError:
+                    pass
+            for supernet_str in ("192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12"):
+                snet = ipaddress.ip_network(supernet_str)
+                if gw_ip in snet and not any(dip in snet for dip in vpn_dns_objs):
+                    lan_bypass_pfxs.append(supernet_str)
+                    break
+        except ValueError:
+            pass
+    prev_lan_pfxs = _sanitize_ipv4_cidrs(
+        existing_backup.get("added_phys_lan_routes") if isinstance(existing_backup.get("added_phys_lan_routes"), list) else []
+    )
+    pre_phys_set = set(
+        _sanitize_ipv4_cidrs(
+            existing_backup.get("pre_existing_phys_routes") if isinstance(existing_backup.get("pre_existing_phys_routes"), list) else []
+        )
+    )
+    merged_lan_pfxs = list(prev_lan_pfxs)
+    for lp in lan_bypass_pfxs:
+        if lp not in pre_phys_set and lp not in merged_lan_pfxs:
+            merged_lan_pfxs.append(lp)
+    ps_lan_arr = "@(" + ",".join(f"'{p}'" for p in lan_bypass_pfxs) + ")"
+
     backup = {
         "external_vpn_name": external_vpn_name,
         "original_metric": safe_orig_m,
@@ -594,6 +628,7 @@ def apply_intercept_metrics(
             existing_backup.get("added_phys_endpoints") if isinstance(existing_backup.get("added_phys_endpoints"), list) else [],
             only_slash32=True,
         ),
+        "added_phys_lan_routes": merged_lan_pfxs,
         "physical_adapter_name": physical_adapter_name,
         "physical_gateway": clean_gw or _sanitize_ipv4_addr(str(existing_backup.get("physical_gateway") or "")),
         "vpn_dns_prefixes": merged_dns_pfxs,
@@ -625,7 +660,12 @@ def apply_intercept_metrics(
         $okTun = $false
     }
 }
-Remove-ActiveRoute -IfIndex $tun.ifIndex -Prefix '0.0.0.0/0'"""
+Remove-ActiveRoute -IfIndex $tun.ifIndex -Prefix '0.0.0.0/0'
+# Demote multicast on KotAWG (metric=1) so mDNS/SSDP/DLNA/SMB discovery stays on physical & ICS NICs!
+$mcRt = Get-NetRoute -PolicyStore ActiveStore -InterfaceIndex $tun.ifIndex -DestinationPrefix '224.0.0.0/4' -AddressFamily IPv4 -ErrorAction SilentlyContinue
+if ($mcRt) {
+    Set-NetRoute -PolicyStore ActiveStore -InterfaceIndex $tun.ifIndex -DestinationPrefix '224.0.0.0/4' -AddressFamily IPv4 -RouteMetric 9999 -ErrorAction SilentlyContinue
+}"""
         if use_split_slash1
         else ""
     )
@@ -673,15 +713,32 @@ if (-not $tun) {{
     exit 1
 }}
 $fixedFlags = @()
-$physFwdEnabled = $false
-if ($env:NG_PHYS) {{
-    $physPre = Get-NetIPInterface -InterfaceAlias $env:NG_PHYS -AddressFamily IPv4
-    if ($physPre -and $physPre.Forwarding -eq 'Enabled') {{
-        $physFwdEnabled = $true
+# Detect Windows Control Panel ICS (SharedAccess / 192.168.137.1) or router forwarding across ANY non-VPN NIC
+$icsActive = $false
+$icsSvc = Get-Service -Name 'SharedAccess' -ErrorAction SilentlyContinue
+if ($icsSvc -and $icsSvc.Status -eq 'Running') {{
+    $icsActive = $true
+}}
+if (-not $icsActive) {{
+    $anyFwd = @(Get-NetIPInterface -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Where-Object {{ $_.Forwarding -eq 'Enabled' -and $_.InterfaceAlias -ne $env:NG_VPN }})
+    if ($anyFwd.Count -gt 0) {{
+        $icsActive = $true
     }}
 }}
-if ($physFwdEnabled) {{
-    # Router / ICS / LAN gateway mode detected: keep Forwarding enabled on KotAWG so LAN clients route through KotAWG!
+if (-not $icsActive) {{
+    $icsIp = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Where-Object {{ $_.IPAddress -eq '192.168.137.1' }})
+    if ($icsIp.Count -gt 0) {{
+        $icsActive = $true
+    }}
+}}
+$ipRouterPre = (Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters' -Name 'IPEnableRouter' -ErrorAction SilentlyContinue).IPEnableRouter
+if ($ipRouterPre -eq 1) {{
+    $icsActive = $true
+}}
+if ($icsActive) {{
+    # ICS / Internet Connection Sharing to a second NIC detected: keep Forwarding Enabled on KotAWG!
     Set-NetIPInterface -InterfaceIndex $tun.ifIndex -AddressFamily IPv4 -InterfaceMetric {NETGATE_TUN_METRIC} -Forwarding Enabled -WeakHostSend Disabled -WeakHostReceive Disabled
 }} else {{
     if ($tun.Forwarding -eq 'Enabled' -or $tun.WeakHostSend -eq 'Enabled') {{
@@ -702,6 +759,9 @@ if ($env:NG_PHYS -and $env:NG_GW) {{
         }}
         {ps_strong_phys_if_needed}
         {ps_phys_routes}
+        foreach ($lpfx in {ps_lan_arr}) {{
+            Ensure-ActiveRoute -IfIndex $phys.ifIndex -Prefix $lpfx -NextHop $env:NG_GW -Metric 5 | Out-Null
+        }}
         foreach ($ep in {ps_ep_arr}) {{
             Ensure-ActiveRoute -IfIndex $phys.ifIndex -Prefix $ep -NextHop $env:NG_GW -Metric 1 | Out-Null
         }}
@@ -826,6 +886,9 @@ def restore_intercept_metrics(
         data.get("added_phys_endpoints") if isinstance(data.get("added_phys_endpoints"), list) else [],
         only_slash32=True,
     )
+    added_phys_lan_routes = _sanitize_ipv4_cidrs(
+        data.get("added_phys_lan_routes") if isinstance(data.get("added_phys_lan_routes"), list) else []
+    )
     phys_backup = data.get("physical_dns_backup") or {}
     phys_name = str(
         (phys_backup.get("Adapter") if isinstance(phys_backup, dict) else "")
@@ -844,7 +907,7 @@ def restore_intercept_metrics(
     )
     vpn_remove_pfxs = [p for p in candidate_vpn_rm if p not in pre_existing_vpn_routes]
     ps_vpn_rm_arr = "@(" + ",".join(f"'{p}'" for p in vpn_remove_pfxs) + ")"
-    phys_remove_pfxs = ["0.0.0.0/1", "128.0.0.0/1"] + added_phys_endpoints
+    phys_remove_pfxs = list(dict.fromkeys(["0.0.0.0/1", "128.0.0.0/1"] + added_phys_endpoints + added_phys_lan_routes))
     ps_phys_rm_arr = "@(" + ",".join(f"'{p}'" for p in phys_remove_pfxs) + ")"
     ps_restore_vpn_metric = (
         "Set-NetIPInterface -InterfaceIndex $vpn.ifIndex -AddressFamily IPv4 -AutomaticMetric Enabled"

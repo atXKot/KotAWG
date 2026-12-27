@@ -363,6 +363,7 @@ class AppConfig:
     mixed_port: int = 7897
     tun_mtu: int = 1500
     tun_mtu_user_set: bool = False
+    auto_mtu: bool = True
     tun_stack: str = "mixed"
     theme: str = "dark"
     language: str = "ru"
@@ -377,7 +378,7 @@ class AppConfig:
     smhnr_dns_shield: bool = True
     enforce_strong_host: bool = True
     use_split_slash1_routes: bool = True
-    tcp_concurrent: bool = False
+    tcp_concurrent: bool = True
     allow_lan: bool = False
     geoip_url: str = DEFAULT_GEOIP_URL
     geosite_url: str = DEFAULT_GEOSITE_URL
@@ -430,6 +431,7 @@ class AppConfig:
             "mixed_port": self.mixed_port,
             "tun_mtu": self.tun_mtu,
             "tun_mtu_user_set": self.tun_mtu_user_set,
+            "auto_mtu": self.auto_mtu,
             "tun_stack": self.tun_stack,
             "theme": self.theme,
             "language": self.language,
@@ -496,6 +498,7 @@ class AppConfig:
         raw_mtu = _safe_int(data.get("tun_mtu", 1500), 1500, min_val=576, max_val=9000)
         if not mtu_user_set and raw_mtu == 1280:
             raw_mtu = 1500
+        auto_mtu = bool(data["auto_mtu"]) if "auto_mtu" in data else (not mtu_user_set)
 
         direct_dns_raw = str(data.get("direct_dns_mode", "google_cloudflare"))
         direct_dns_mode = direct_dns_raw if direct_dns_raw in ("google_cloudflare", "yandex_dns") else "google_cloudflare"
@@ -529,6 +532,7 @@ class AppConfig:
             mixed_port=_safe_int(data.get("mixed_port", 7897), 7897, min_val=1024, max_val=65535),
             tun_mtu=raw_mtu,
             tun_mtu_user_set=mtu_user_set,
+            auto_mtu=auto_mtu,
             tun_stack=tun_stack,
             theme=str(data.get("theme", "dark")),
             language=str(data.get("language", "ru")),
@@ -542,7 +546,7 @@ class AppConfig:
             smhnr_dns_shield=bool(data.get("smhnr_dns_shield", True)),
             enforce_strong_host=bool(data.get("enforce_strong_host", True)),
             use_split_slash1_routes=bool(data.get("use_split_slash1_routes", True)),
-            tcp_concurrent=bool(data.get("tcp_concurrent", False)),
+            tcp_concurrent=bool(data.get("tcp_concurrent", True)),
             allow_lan=bool(data.get("allow_lan", False)),
             geoip_url=str(data.get("geoip_url", DEFAULT_GEOIP_URL) or DEFAULT_GEOIP_URL),
             geosite_url=str(data.get("geosite_url", DEFAULT_GEOSITE_URL) or DEFAULT_GEOSITE_URL),

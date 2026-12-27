@@ -35,6 +35,7 @@ from network.interface_detector import (
     is_tun_adapter_present,
     list_external_vpn_adapters,
 )
+from network.mtu_helper import compute_auto_mtu
 from network.route_guard import (
     apply_intercept_metrics,
     cleanup_stale_tun_routes,
@@ -122,6 +123,9 @@ class GatewayEngine:
         self.last_error: str = ""
         self._last_vpn_endpoint_cidrs: list[str] = []
         self._cached_ext_vpn_dns: dict[tuple[str, str], list[str]] = {}
+        self.active_mtu: int = 1500
+        self._last_applied_route_key: Optional[tuple] = None
+        self._log_recording: bool = False
 
         self._home_dir = get_app_data_dir() / "mihomo_home"
         self._home_dir.mkdir(parents=True, exist_ok=True)
@@ -140,6 +144,9 @@ class GatewayEngine:
     @property
     def home_dir(self) -> Path:
         return self._home_dir
+
+    def set_log_recording(self, enabled: bool) -> None:
+        self._log_recording = bool(enabled)
 
     def _emit_log(self, level: str, message: str) -> None:
         level_u = level.upper()
@@ -311,6 +318,17 @@ class GatewayEngine:
         self.active_external_vpn = ext_vpn
         self._last_vpn_endpoint_cidrs = list(ext_host_cidrs)
 
+        if app_config.auto_mtu:
+            effective_mtu = compute_auto_mtu(
+                routing_mode=app_config.routing_mode,
+                physical_iface=physical_name,
+                external_vpn_iface=ext_vpn.name if ext_vpn else "",
+                external_vpn_desc=ext_vpn.description if ext_vpn else "",
+            )
+        else:
+            effective_mtu = max(576, min(9000, int(app_config.tun_mtu)))
+        self.active_mtu = effective_mtu
+
         if adapter:
             self._emit_log(
                 "INFO",
@@ -336,6 +354,24 @@ class GatewayEngine:
             dns_listen_port=self.active_dns_port,
             api_port_override=self.active_api_port,
             mixed_port_override=self.active_mixed_port,
+            tun_mtu_override=effective_mtu,
+            log_level="info" if self._log_recording else "warning",
+        )
+
+    def _route_reload_signature(self, app_config: AppConfig, rp: dict[str, Any]) -> tuple:
+        return (
+            app_config.routing_mode.value,
+            int(self.active_mtu),
+            str(rp.get("external_vpn_name") or ""),
+            str(rp.get("physical_adapter_name") or ""),
+            str(rp.get("physical_gateway") or ""),
+            tuple(rp.get("external_vpn_dns") or ()),
+            tuple(sorted(rp.get("vpn_endpoint_cidrs") or ())),
+            bool(rp.get("use_split_slash1", True)),
+            bool(rp.get("smhnr_dns_shield", True)),
+            bool(rp.get("enforce_strong_host", True)),
+            str(rp.get("tun_dns_ip") or ""),
+            str(rp.get("fake_ip_cidr") or ""),
         )
 
     @staticmethod
@@ -367,7 +403,7 @@ class GatewayEngine:
         fp = None
         last_ino = -1
         try:
-            while not stop_evt.wait(8.0):
+            while not stop_evt.wait(30.0):
                 try:
                     st = log_path.stat()
                 except OSError:
@@ -586,6 +622,7 @@ class GatewayEngine:
                     if msg_m:
                         self._emit_log("INFO" if ok_m else "WARNING", msg_m)
 
+                self._last_applied_route_key = self._route_reload_signature(app_config, rp)
                 self._state = GatewayState.RUNNING
                 ver = (self.api_client.get_version() or {}).get("version", "unknown")
                 self._emit_log("INFO", f"Шлюз KotAWG запущен (Mihomo {ver}, TUN {TUN_DEVICE_NAME}).")
@@ -619,6 +656,18 @@ class GatewayEngine:
             self._write_text_atomic(self._runtime_config_path, gen.yaml_text)
             self.last_config_result = gen
             rp = self._route_params_dict(app_config)
+            new_sig = self._route_reload_signature(app_config, rp)
+            routes_unchanged = (
+                self._last_applied_route_key is not None
+                and new_sig == self._last_applied_route_key
+            )
+            if routes_unchanged:
+                ok = self.api_client.reload_config(self._runtime_config_path)
+                if ok and not self._stop_event.is_set():
+                    self.api_client.flush_fakeip_cache()
+                    self._emit_log("INFO", "Правила маршрутизации обновлены на лету без сброса активных соединений.")
+                    return True, "Правила обновлены на лету."
+                return False, "Ошибка hot-reload — перезапустите шлюз."
 
             if self._using_daemon:
                 from core.linux_privileged_supervisor import call_helper_daemon
@@ -628,6 +677,7 @@ class GatewayEngine:
                     resp = call_helper_daemon({"action": "RELOAD_ROUTES", "route_params": rp}, timeout=10.0)
                     if resp and resp.get("route_msg"):
                         self._emit_log("INFO" if resp.get("route_ok", True) else "WARNING", str(resp["route_msg"]))
+                    self._last_applied_route_key = new_sig
                     self.api_client.close_all_connections()
                     return True, "Конфигурация обновлена без разрыва TUN."
                 return False, "Ошибка hot-reload — перезапустите шлюз."
@@ -657,6 +707,7 @@ class GatewayEngine:
                     tun_dns_ip=rp["tun_dns_ip"],
                     fake_ip_cidr=rp["fake_ip_cidr"],
                 )
+                self._last_applied_route_key = new_sig
                 self.api_client.close_all_connections()
                 flush_linux_dns_cache()
                 return True, "Конфигурация обновлена без разрыва TUN."
@@ -680,6 +731,7 @@ class GatewayEngine:
                 and not is_tun_adapter_present(TUN_DEVICE_NAME)
             ):
                 return True, "Шлюз уже остановлен."
+            self._last_applied_route_key = None
             self._state = GatewayState.STOPPING
 
             if self._using_daemon:

@@ -215,6 +215,7 @@ class _ManagedMihomoSession:
         self._parent_pid: int = 0
         self._route_params: dict[str, Any] = {}
         self._watchdog_stop: Optional[threading.Event] = None
+        self._watchdog_wake_w: Optional[socket.socket] = None
         self._cancel_start = threading.Event()
 
     def request_cancel_start(self) -> None:
@@ -348,11 +349,13 @@ class _ManagedMihomoSession:
 
                 if self._watchdog_stop is not None:
                     self._watchdog_stop.set()
+                self._wake_watchdog()
                 session_stop_evt = threading.Event()
                 self._watchdog_stop = session_stop_evt
+                child_pid = self._proc.pid if self._proc is not None else 0
                 threading.Thread(
                     target=self._watchdog_loop,
-                    args=(self._parent_pid, session_stop_evt),
+                    args=(self._parent_pid, child_pid, session_stop_evt),
                     daemon=True,
                 ).start()
 
@@ -406,6 +409,7 @@ class _ManagedMihomoSession:
             if self._watchdog_stop is not None:
                 self._watchdog_stop.set()
                 self._watchdog_stop = None
+            self._wake_watchdog()
 
             from core.api_client import MihomoApiClient
             from network.interface_detector import is_tun_adapter_present
@@ -466,7 +470,76 @@ class _ManagedMihomoSession:
 
             return {"ok": True, "message": "Шлюз остановлен. Маршруты и DNS Linux восстановлены."}
 
-    def _watchdog_loop(self, watched_pid: int, stop_evt: threading.Event) -> None:
+    def _wake_watchdog(self) -> None:
+        w = self._watchdog_wake_w
+        if w is not None:
+            try:
+                w.send(b"\x01")
+            except OSError:
+                pass
+
+    def _watchdog_loop(self, watched_pid: int, child_pid: int, stop_evt: threading.Event) -> None:
+        """Event-driven process exit monitor using Linux pidfd_open (0 idle wakeups, <1ms crash detection)."""
+        pidfd_open = getattr(os, "pidfd_open", None)
+        if sys.platform.startswith("linux") and callable(pidfd_open):
+            fds: list[int] = []
+            wake_r: Optional[socket.socket] = None
+            wake_w: Optional[socket.socket] = None
+            try:
+                wake_r, wake_w = socket.socketpair()
+                wake_r.setblocking(False)
+                wake_w.setblocking(False)
+                self._watchdog_wake_w = wake_w
+                if watched_pid > 1:
+                    fds.append(pidfd_open(watched_pid, 0))
+                if child_pid > 1:
+                    fds.append(pidfd_open(child_pid, 0))
+                if fds:
+                    sel = selectors.DefaultSelector()
+                    try:
+                        sel.register(wake_r, selectors.EVENT_READ, data="wake")
+                        for pfd in fds:
+                            sel.register(pfd, selectors.EVENT_READ, data="exit")
+                        while not stop_evt.is_set():
+                            try:
+                                events = sel.select()
+                            except InterruptedError:
+                                continue
+                            for key, _mask in events:
+                                if key.data == "wake":
+                                    try:
+                                        wake_r.recv(64)
+                                    except OSError:
+                                        pass
+                                    return
+                                if key.data == "exit":
+                                    if not stop_evt.is_set():
+                                        self.stop()
+                                    return
+                        return
+                    finally:
+                        sel.close()
+            except OSError:
+                # Fallback gracefully on older kernels (<5.3) or if a watched PID already exited
+                if not stop_evt.is_set() and (
+                    (watched_pid > 1 and not _is_pid_alive(watched_pid)) or not self.is_running
+                ):
+                    self.stop()
+                    return
+            finally:
+                self._watchdog_wake_w = None
+                for pfd in fds:
+                    try:
+                        os.close(pfd)
+                    except OSError:
+                        pass
+                for s in (wake_r, wake_w):
+                    if s is not None:
+                        try:
+                            s.close()
+                        except OSError:
+                            pass
+
         while not stop_evt.wait(8.0):
             if watched_pid > 1 and not _is_pid_alive(watched_pid):
                 self.stop()

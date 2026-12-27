@@ -16,7 +16,8 @@ PRIVATE_SUBNETS: list[str] = [
     "224.0.0.0/4",
 ]
 
-# Flat domain suffixes for Russian banking, government services, and marketplaces
+# Flat domain suffixes for Russian zones & major non-.ru RU services
+# (All *.ru domains are already covered by top-level "ru" without 20 redundant checks per foreign connection.)
 RU_DIRECT_DOMAIN_SUFFIXES: list[str] = [
     # Top-level Russian zones
     "ru",
@@ -24,37 +25,21 @@ RU_DIRECT_DOMAIN_SUFFIXES: list[str] = [
     "xn--p1ai",  # .рф (punycode)
     "xn--p1acf",  # .рус
     "xn--80adxhks",  # .москва
-    # Government & public services
-    "gosuslugi.ru",
-    "nalog.gov.ru",
-    "mos.ru",
-    "esia.gosuslugi.ru",
-    # Major banks & payment systems
-    "sberbank.ru",
-    "sber.ru",
-    "tbank.ru",
-    "tinkoff.ru",
-    "alfabank.ru",
-    "vtb.ru",
-    "gazprombank.ru",
-    "raiffeisen.ru",
-    "ozon.ru",
-    "wildberries.ru",
-    "yandex.ru",
-    "ya.ru",
+    # Non-.ru Russian social platforms
     "vk.com",
     "vk.me",
-    "mail.ru",
-    "avito.ru",
-    "kinopoisk.ru",
-    "2gis.ru",
 ]
 
 # Fake-IP filter entries: domains that require real IP resolution for OS & LAN stability
 FAKE_IP_FILTER: list[str] = [
     "+.lan",
     "+.local",
+    "+.localdomain",
+    "+.home",
     "+.home.arpa",
+    "+.router",
+    "+.direct",
+    "+.intranet",
     "localhost.ptlogin2.qq.com",
     "dns.msftncsi.com",
     "www.msftncsi.com",

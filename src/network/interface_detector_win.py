@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import base64
+import ctypes
 import ipaddress
 import json
 import logging
 import os
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -280,11 +282,283 @@ def _list_adapters_psutil_fallback(own_tun_name: str = "KotAWG") -> list[Network
     return adapters
 
 
+def _win32_sockaddr_to_ipv4(sockaddr_ptr: int) -> str:
+    """Decode a Win32 SOCKADDR_IN pointer into a dotted IPv4 string, or '' if not AF_INET."""
+    if not sockaddr_ptr:
+        return ""
+    raw = ctypes.string_at(sockaddr_ptr, 8)
+    family = int.from_bytes(raw[0:2], "little")
+    if family != socket.AF_INET:
+        return ""
+    return f"{raw[4]}.{raw[5]}.{raw[6]}.{raw[7]}"
+
+
+def _win32_get_ipv4_routes() -> Optional[list[tuple[int, str, int, str, int]]]:
+    """Read the active IPv4 routing table directly via iphlpapi.GetIpForwardTable2 (~0.5ms, zero subprocess).
+
+    Returns list of (interface_index, dest_ip, prefix_len, next_hop, route_metric), or None on error.
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        class _SOCKADDR_INET(ctypes.Structure):
+            # 28 bytes with 4-byte alignment (matches Windows ws2ipdef.h SOCKADDR_INET union)
+            _fields_ = [("words", ctypes.c_uint32 * 7)]
+
+        class _IP_ADDRESS_PREFIX(ctypes.Structure):
+            # 32 bytes with 4-byte alignment (28-byte SOCKADDR_INET + 1-byte PrefixLength + 3-byte pad)
+            _fields_ = [
+                ("Prefix", _SOCKADDR_INET),
+                ("PrefixLength", ctypes.c_uint8),
+            ]
+
+        class _MIB_IPFORWARD_ROW2(ctypes.Structure):
+            _fields_ = [
+                ("InterfaceLuid", ctypes.c_uint64),
+                ("InterfaceIndex", ctypes.c_uint32),
+                ("DestinationPrefix", _IP_ADDRESS_PREFIX),
+                ("NextHop", _SOCKADDR_INET),
+                ("SitePrefixLength", ctypes.c_uint8),
+                ("ValidLifetime", ctypes.c_uint32),
+                ("PreferredLifetime", ctypes.c_uint32),
+                ("Metric", ctypes.c_uint32),
+                ("Protocol", ctypes.c_int),
+                ("Loopback", ctypes.c_ubyte),
+                ("AutoconfigureAddress", ctypes.c_ubyte),
+                ("Publish", ctypes.c_ubyte),
+                ("Immortal", ctypes.c_ubyte),
+                ("Age", ctypes.c_uint32),
+                ("Origin", ctypes.c_int),
+            ]
+
+        iphlpapi = ctypes.WinDLL("iphlpapi", use_last_error=True)
+        iphlpapi.GetIpForwardTable2.argtypes = [ctypes.c_uint16, ctypes.POINTER(ctypes.c_void_p)]
+        iphlpapi.GetIpForwardTable2.restype = ctypes.c_uint32
+        iphlpapi.FreeMibTable.argtypes = [ctypes.c_void_p]
+        iphlpapi.FreeMibTable.restype = None
+
+        table_ptr = ctypes.c_void_p()
+        rc = iphlpapi.GetIpForwardTable2(socket.AF_INET, ctypes.byref(table_ptr))
+        if rc != 0 or not table_ptr.value:
+            return None
+        try:
+            num_entries = ctypes.c_uint32.from_address(table_ptr.value).value
+            row_align = ctypes.alignment(_MIB_IPFORWARD_ROW2)
+            row_size = ctypes.sizeof(_MIB_IPFORWARD_ROW2)
+            base_offset = max(ctypes.sizeof(ctypes.c_uint32), row_align)
+            rows_addr = table_ptr.value + base_offset
+
+            routes: list[tuple[int, str, int, str, int]] = []
+            for i in range(num_entries):
+                row = _MIB_IPFORWARD_ROW2.from_address(rows_addr + i * row_size)
+                dest_raw = bytes(row.DestinationPrefix.Prefix)
+                if int.from_bytes(dest_raw[0:2], "little") != socket.AF_INET:
+                    continue
+                dest_ip = f"{dest_raw[4]}.{dest_raw[5]}.{dest_raw[6]}.{dest_raw[7]}"
+                plen = int(row.DestinationPrefix.PrefixLength)
+                nh_raw = bytes(row.NextHop)
+                nh_fam = int.from_bytes(nh_raw[0:2], "little")
+                next_hop = (
+                    f"{nh_raw[4]}.{nh_raw[5]}.{nh_raw[6]}.{nh_raw[7]}"
+                    if nh_fam == socket.AF_INET
+                    else "0.0.0.0"
+                )
+                routes.append((int(row.InterfaceIndex), dest_ip, plen, next_hop, int(row.Metric)))
+            return routes
+        finally:
+            iphlpapi.FreeMibTable(table_ptr)
+    except Exception as exc:
+        logger.debug("Win32 GetIpForwardTable2 unavailable: %s", exc)
+        return None
+
+
+def _list_adapters_win32_native(own_tun_name: str = "KotAWG") -> Optional[list[NetworkAdapterInfo]]:
+    """Enumerate Windows IPv4 adapters via iphlpapi.GetAdaptersAddresses + GetIpForwardTable2 (~1-3ms, 0 child procs)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        class _SOCKET_ADDRESS(ctypes.Structure):
+            _fields_ = [
+                ("lpSockaddr", ctypes.c_void_p),
+                ("iSockaddrLength", ctypes.c_int),
+            ]
+
+        class _IP_ADAPTER_UNICAST_ADDRESS_LH(ctypes.Structure):
+            pass
+
+        _IP_ADAPTER_UNICAST_ADDRESS_LH._fields_ = [
+            ("Length", ctypes.c_uint32),
+            ("Flags", ctypes.c_uint32),
+            ("Next", ctypes.POINTER(_IP_ADAPTER_UNICAST_ADDRESS_LH)),
+            ("Address", _SOCKET_ADDRESS),
+        ]
+
+        class _IP_ADAPTER_DNS_SERVER_ADDRESS_XP(ctypes.Structure):
+            pass
+
+        _IP_ADAPTER_DNS_SERVER_ADDRESS_XP._fields_ = [
+            ("Length", ctypes.c_uint32),
+            ("Reserved", ctypes.c_uint32),
+            ("Next", ctypes.POINTER(_IP_ADAPTER_DNS_SERVER_ADDRESS_XP)),
+            ("Address", _SOCKET_ADDRESS),
+        ]
+
+        class _IP_ADAPTER_ADDRESSES_LH(ctypes.Structure):
+            pass
+
+        _IP_ADAPTER_ADDRESSES_LH._fields_ = [
+            ("Length", ctypes.c_uint32),
+            ("IfIndex", ctypes.c_uint32),
+            ("Next", ctypes.POINTER(_IP_ADAPTER_ADDRESSES_LH)),
+            ("AdapterName", ctypes.c_char_p),
+            ("FirstUnicastAddress", ctypes.POINTER(_IP_ADAPTER_UNICAST_ADDRESS_LH)),
+            ("FirstAnycastAddress", ctypes.c_void_p),
+            ("FirstMulticastAddress", ctypes.c_void_p),
+            ("FirstDnsServerAddress", ctypes.POINTER(_IP_ADAPTER_DNS_SERVER_ADDRESS_XP)),
+            ("DnsSuffix", ctypes.c_wchar_p),
+            ("Description", ctypes.c_wchar_p),
+            ("FriendlyName", ctypes.c_wchar_p),
+            ("PhysicalAddress", ctypes.c_ubyte * 8),
+            ("PhysicalAddressLength", ctypes.c_uint32),
+            ("Flags", ctypes.c_uint32),
+            ("Mtu", ctypes.c_uint32),
+            ("IfType", ctypes.c_uint32),
+            ("OperStatus", ctypes.c_int),
+            ("Ipv6IfIndex", ctypes.c_uint32),
+            ("ZoneIndices", ctypes.c_uint32 * 16),
+            ("FirstPrefix", ctypes.c_void_p),
+            ("TransmitLinkSpeed", ctypes.c_uint64),
+            ("ReceiveLinkSpeed", ctypes.c_uint64),
+            ("FirstWinsServerAddress", ctypes.c_void_p),
+            ("FirstGatewayAddress", ctypes.c_void_p),
+            ("Ipv4Metric", ctypes.c_uint32),
+            ("Ipv6Metric", ctypes.c_uint32),
+            ("Luid", ctypes.c_uint64),
+        ]
+
+        iphlpapi = ctypes.WinDLL("iphlpapi", use_last_error=True)
+        iphlpapi.GetAdaptersAddresses.argtypes = [
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        iphlpapi.GetAdaptersAddresses.restype = ctypes.c_uint32
+
+        # GAA_FLAG_SKIP_ANYCAST (0x2) | GAA_FLAG_SKIP_MULTICAST (0x4) | GAA_FLAG_INCLUDE_GATEWAYS (0x80)
+        flags = 0x0002 | 0x0004 | 0x0080
+        buf_size = ctypes.c_uint32(32768)
+        buf = ctypes.create_string_buffer(buf_size.value)
+        for _ in range(3):
+            rc = iphlpapi.GetAdaptersAddresses(socket.AF_INET, flags, None, buf, ctypes.byref(buf_size))
+            if rc == 111:  # ERROR_BUFFER_OVERFLOW
+                buf = ctypes.create_string_buffer(buf_size.value + 4096)
+                continue
+            break
+        if rc != 0:
+            return None
+
+        routes = _win32_get_ipv4_routes()
+        if routes is None:
+            return None
+
+        # Index default (0.0.0.0/0) and /1 (0.0.0.0/1) routes per InterfaceIndex
+        best_route_by_if: dict[int, tuple[int, int, str]] = {}  # if_idx -> (prio_slash0_or_1, route_metric, nexthop)
+        for if_idx, dest_ip, plen, next_hop, r_metric in routes:
+            if dest_ip == "0.0.0.0" and plen in (0, 1):
+                prio = 0 if plen == 0 else 1
+                prev = best_route_by_if.get(if_idx)
+                if prev is None or (prio, r_metric) < (prev[0], prev[1]):
+                    best_route_by_if[if_idx] = (prio, r_metric, next_hop)
+
+        # IF_OPER_STATUS enum map
+        status_map = {
+            1: "Up",
+            2: "Disconnected",
+            3: "Testing",
+            4: "Unknown",
+            5: "Dormant",
+            6: "Not Present",
+            7: "Disconnected",
+        }
+        # Hardware NIC interface types (Ethernet, Wi-Fi, WWAN)
+        hw_if_types = {6, 71, 243, 244}
+
+        result: list[NetworkAdapterInfo] = []
+        node_ptr = ctypes.cast(buf, ctypes.POINTER(_IP_ADAPTER_ADDRESSES_LH))
+        while bool(node_ptr):
+            node = node_ptr.contents
+            node_ptr = node.Next
+            # Skip software loopback (IfType == 24) to match Get-NetAdapter
+            if node.IfType == 24:
+                continue
+            name = (node.FriendlyName or "").strip()
+            if not name:
+                continue
+            desc = (node.Description or "").strip()
+            if_idx = int(node.IfIndex)
+            oper_status = status_map.get(int(node.OperStatus), "Unknown")
+
+            ipv4 = ""
+            u_ptr = node.FirstUnicastAddress
+            while bool(u_ptr):
+                u = u_ptr.contents
+                cand_ip = _win32_sockaddr_to_ipv4(u.Address.lpSockaddr)
+                if cand_ip and not cand_ip.startswith("127.") and not cand_ip.startswith("169.254."):
+                    ipv4 = cand_ip
+                    break
+                u_ptr = u.Next
+
+            dns_list: list[str] = []
+            d_ptr = node.FirstDnsServerAddress
+            while bool(d_ptr):
+                d = d_ptr.contents
+                dns_ip = _win32_sockaddr_to_ipv4(d.Address.lpSockaddr)
+                if dns_ip and dns_ip not in dns_list:
+                    dns_list.append(dns_ip)
+                d_ptr = d.Next
+
+            if_metric = int(node.Ipv4Metric) if int(node.Ipv4Metric) > 0 else 999
+            route_info = best_route_by_if.get(if_idx)
+            has_default = route_info is not None
+            gateway = route_info[2] if route_info is not None else ""
+            eff_metric = (route_info[1] + if_metric) if route_info is not None else 999999
+
+            hw = (int(node.IfType) in hw_if_types) and (int(node.PhysicalAddressLength) > 0) and not _is_virtual_name(name, desc)
+            is_phys = hw
+            is_ext_vpn = (not is_phys) and _is_external_vpn_name(name, desc, own_tun_name)
+
+            result.append(
+                NetworkAdapterInfo(
+                    name=name,
+                    description=desc,
+                    status=oper_status,
+                    interface_index=if_idx,
+                    hardware_interface=hw,
+                    ipv4=ipv4,
+                    gateway=gateway,
+                    interface_metric=if_metric,
+                    metric=eff_metric,
+                    has_default_route=has_default,
+                    dns_servers=dns_list,
+                    is_physical=is_phys,
+                    is_external_vpn=is_ext_vpn,
+                )
+            )
+
+        result.sort(key=lambda a: (not a.is_physical, a.status.lower() != "up", a.metric, a.name))
+        return result
+    except Exception as exc:
+        logger.debug("Win32 native adapter query unavailable, falling back to PowerShell: %s", exc)
+        return None
+
+
 def list_network_adapters(
     own_tun_name: str = "KotAWG",
     force_refresh: bool = False,
 ) -> list[NetworkAdapterInfo]:
-    """Enumerate all Windows network adapters with short TTL caching (prevents repeated PowerShell spawns)."""
+    """Enumerate all Windows network adapters via native Win32 iphlpapi (~1-3ms) with PowerShell/psutil fallback."""
     global _ADAPTER_CACHE_TS, _ADAPTER_CACHE_DATA
 
     now = time.monotonic()
@@ -292,47 +566,49 @@ def list_network_adapters(
         if not force_refresh and _ADAPTER_CACHE_DATA and (now - _ADAPTER_CACHE_TS) < _ADAPTER_CACHE_TTL:
             return list(_ADAPTER_CACHE_DATA)
 
-    raw = _run_powershell_json(_POWERSHELL_ADAPTER_QUERY)
-    if raw is None:
-        result = _list_adapters_psutil_fallback(own_tun_name)
-    else:
-        items = raw if isinstance(raw, list) else [raw]
-        result = []
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            name = str(item.get("Name") or "").strip()
-            if not name:
-                continue
-            desc = str(item.get("Description") or "").strip()
-            hw = bool(item.get("HardwareInterface", True))
-            is_phys = hw and not _is_virtual_name(name, desc)
-            is_ext_vpn = (not is_phys) and _is_external_vpn_name(name, desc, own_tun_name)
+    result = _list_adapters_win32_native(own_tun_name)
+    if result is None:
+        raw = _run_powershell_json(_POWERSHELL_ADAPTER_QUERY)
+        if raw is None:
+            result = _list_adapters_psutil_fallback(own_tun_name)
+        else:
+            items = raw if isinstance(raw, list) else [raw]
+            result = []
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("Name") or "").strip()
+                if not name:
+                    continue
+                desc = str(item.get("Description") or "").strip()
+                hw = bool(item.get("HardwareInterface", True))
+                is_phys = hw and not _is_virtual_name(name, desc)
+                is_ext_vpn = (not is_phys) and _is_external_vpn_name(name, desc, own_tun_name)
 
-            dns_raw = item.get("DnsServers") or []
-            if isinstance(dns_raw, str):
-                dns_list = [dns_raw] if dns_raw else []
-            else:
-                dns_list = [str(x).strip() for x in dns_raw if str(x).strip()]
+                dns_raw = item.get("DnsServers") or []
+                if isinstance(dns_raw, str):
+                    dns_list = [dns_raw] if dns_raw else []
+                else:
+                    dns_list = [str(x).strip() for x in dns_raw if str(x).strip()]
 
-            result.append(
-                NetworkAdapterInfo(
-                    name=name,
-                    description=desc,
-                    status=str(item.get("Status") or "Unknown"),
-                    interface_index=int(item.get("InterfaceIndex", -1)),
-                    hardware_interface=hw,
-                    ipv4=str(item.get("IPv4") or "").strip(),
-                    gateway=str(item.get("Gateway") or "").strip(),
-                    interface_metric=int(item.get("InterfaceMetric", 999)),
-                    metric=int(item.get("Metric", 999999)),
-                    has_default_route=bool(item.get("HasDefaultRoute", False)),
-                    dns_servers=dns_list,
-                    is_physical=is_phys,
-                    is_external_vpn=is_ext_vpn,
+                result.append(
+                    NetworkAdapterInfo(
+                        name=name,
+                        description=desc,
+                        status=str(item.get("Status") or "Unknown"),
+                        interface_index=int(item.get("InterfaceIndex", -1)),
+                        hardware_interface=hw,
+                        ipv4=str(item.get("IPv4") or "").strip(),
+                        gateway=str(item.get("Gateway") or "").strip(),
+                        interface_metric=int(item.get("InterfaceMetric", 999)),
+                        metric=int(item.get("Metric", 999999)),
+                        has_default_route=bool(item.get("HasDefaultRoute", False)),
+                        dns_servers=dns_list,
+                        is_physical=is_phys,
+                        is_external_vpn=is_ext_vpn,
+                    )
                 )
-            )
-        result.sort(key=lambda a: (not a.is_physical, a.status.lower() != "up", a.metric, a.name))
+            result.sort(key=lambda a: (not a.is_physical, a.status.lower() != "up", a.metric, a.name))
 
     with _ADAPTER_CACHE_LOCK:
         _ADAPTER_CACHE_TS = time.monotonic()
@@ -420,10 +696,37 @@ def detect_active_external_vpn(
 
 def detect_external_vpn_host_routes(physical_if_index: int) -> list[str]:
     """Detect /32 host routes via default gateway on the physical adapter (created by AmneziaVPN/WG
-    for reaching the VPN server endpoint). Excluding these prevents routing loops!
+    for reaching the VPN server endpoint). Uses native iphlpapi (~0.5ms) with PowerShell fallback.
     """
     if sys.platform != "win32" or physical_if_index < 0:
         return []
+
+    routes = _win32_get_ipv4_routes()
+    if routes is not None:
+        valid_native: list[str] = []
+        seen_native: set[str] = set()
+        for if_idx, dest_ip, plen, next_hop, _metric in routes:
+            if if_idx != int(physical_if_index) or plen != 32 or next_hop == "0.0.0.0":
+                continue
+            try:
+                ip_obj = ipaddress.ip_address(dest_ip)
+            except ValueError:
+                continue
+            if (
+                ip_obj.version != 4
+                or ip_obj.is_loopback
+                or ip_obj.is_private
+                or ip_obj.is_link_local
+                or ip_obj.is_multicast
+                or ip_obj.is_reserved
+                or dest_ip.startswith("255.")
+            ):
+                continue
+            cidr = f"{dest_ip}/32"
+            if cidr not in seen_native:
+                seen_native.add(cidr)
+                valid_native.append(cidr)
+        return valid_native
 
     script = """
 $ErrorActionPreference = 'SilentlyContinue'

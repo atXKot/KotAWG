@@ -34,6 +34,7 @@ from network.interface_detector import (
     is_tun_adapter_present,
     list_external_vpn_adapters,
 )
+from network.mtu_helper import compute_auto_mtu
 from network.route_guard import (
     apply_intercept_metrics,
     cleanup_stale_tun_routes,
@@ -115,6 +116,9 @@ class GatewayEngine:
         self.last_config_result: Optional[GeneratedConfigResult] = None
         self.last_error: str = ""
         self._last_vpn_endpoint_cidrs: list[str] = []
+        self.active_mtu: int = 1500
+        self._last_applied_route_key: Optional[tuple] = None
+        self._log_recording: bool = False
 
         self._home_dir = get_app_data_dir() / "mihomo_home"
         self._home_dir.mkdir(parents=True, exist_ok=True)
@@ -133,6 +137,9 @@ class GatewayEngine:
     @property
     def home_dir(self) -> Path:
         return self._home_dir
+
+    def set_log_recording(self, enabled: bool) -> None:
+        self._log_recording = bool(enabled)
 
     def _emit_log(self, level: str, message: str) -> None:
         level_u = level.upper()
@@ -322,6 +329,17 @@ class GatewayEngine:
         self.active_external_vpn = ext_vpn
         self._last_vpn_endpoint_cidrs = list(ext_host_cidrs)
 
+        if app_config.auto_mtu:
+            effective_mtu = compute_auto_mtu(
+                routing_mode=app_config.routing_mode,
+                physical_iface=physical_name,
+                external_vpn_iface=ext_vpn.name if ext_vpn else "",
+                external_vpn_desc=ext_vpn.description if ext_vpn else "",
+            )
+        else:
+            effective_mtu = max(576, min(9000, int(app_config.tun_mtu)))
+        self.active_mtu = effective_mtu
+
         if adapter:
             self._emit_log(
                 "INFO",
@@ -353,6 +371,23 @@ class GatewayEngine:
             dns_listen_port=self.active_dns_port,
             api_port_override=self.active_api_port,
             mixed_port_override=self.active_mixed_port,
+            tun_mtu_override=effective_mtu,
+            log_level="info" if self._log_recording else "warning",
+        )
+
+    def _route_reload_signature(self, app_config: AppConfig) -> tuple:
+        return (
+            app_config.routing_mode.value,
+            int(self.active_mtu),
+            self.active_external_vpn.name if self.active_external_vpn else "",
+            self.active_adapter.name if self.active_adapter else "",
+            self.active_adapter.gateway if self.active_adapter else "",
+            tuple(self.active_external_vpn.dns_servers) if self.active_external_vpn else (),
+            tuple(sorted(self._last_vpn_endpoint_cidrs)),
+            bool(app_config.use_split_slash1_routes),
+            bool(app_config.smhnr_dns_shield),
+            bool(app_config.enforce_strong_host),
+            _derive_tun_dns_ip(app_config.fake_ip_range),
         )
 
     def start(self, app_config: AppConfig) -> tuple[bool, str]:
@@ -527,6 +562,7 @@ class GatewayEngine:
                 if self._stop_event.is_set():
                     raise _StartupCancelledError("Запуск отменён пользователем.")
 
+                self._last_applied_route_key = self._route_reload_signature(app_config)
                 self._state = GatewayState.RUNNING
                 ver = self.api_client.get_version() or {}
                 ver_str = ver.get("version", "unknown")
@@ -627,6 +663,24 @@ class GatewayEngine:
             if self._stop_event.is_set():
                 return False, "Операция отменена остановкой шлюза."
 
+            new_sig = self._route_reload_signature(app_config)
+            routes_unchanged = (
+                self._last_applied_route_key is not None
+                and new_sig == self._last_applied_route_key
+            )
+            if routes_unchanged:
+                # Fast path: only rules/lists changed (same mode, adapters, endpoints & MTU).
+                # Skip PowerShell route-guard and avoid dropping active calls/SSH/games!
+                ok = self.api_client.reload_config(self._runtime_config_path)
+                if self._stop_event.is_set():
+                    return False, "Операция отменена остановкой шлюза."
+                if ok:
+                    self.api_client.flush_fakeip_cache()
+                    self._emit_log("INFO", "Правила маршрутизации обновлены на лету без сброса активных соединений.")
+                    return True, "Правила обновлены на лету."
+                self._emit_log("ERROR", "Не удалось выполнить hot-reload конфигурации.")
+                return False, "Ошибка hot-reload — перезапустите шлюз."
+
             pre_apply_vpn_routes(
                 external_vpn_name=self.active_external_vpn.name if self.active_external_vpn else "",
                 original_metric=(
@@ -659,6 +713,7 @@ class GatewayEngine:
                     enforce_strong_host=app_config.enforce_strong_host,
                     tun_dns_ip=_derive_tun_dns_ip(app_config.fake_ip_range),
                 )
+                self._last_applied_route_key = new_sig
                 self.api_client.close_all_connections()
                 if msg_m:
                     self._emit_log("INFO" if ok_m else "WARNING", msg_m)
@@ -752,6 +807,7 @@ class GatewayEngine:
             if msg_r:
                 self._emit_log("INFO" if ok_r else "WARNING", msg_r)
 
+            self._last_applied_route_key = None
             self._state = GatewayState.STOPPED
             self._emit_log("INFO", "Шлюз остановлен. Сетевые маршруты Windows восстановлены.")
             return True, "Шлюз остановлен."

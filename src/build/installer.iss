@@ -48,7 +48,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Создать ярлык на рабочем столе"; GroupDescription: "Дополнительные значки:"
 Name: "autostart"; Description: "Запускать KotAWG автоматически при входе в Windows (свёрнутым в трей)"; GroupDescription: "Автозапуск:"; Flags: unchecked
-Name: "cleaninstall"; Description: "Чистая установка приложения (полностью удалить предыдущую версию с сохранением настроек)"; GroupDescription: "Параметры установки:"; Flags: unchecked
+Name: "cleaninstall"; Description: "Чистая установка (полностью удалить старую версию, все настройки, логи и кэш)"; GroupDescription: "Параметры установки:"; Flags: unchecked
 
 #ifndef SourceDistDir
   #define SourceDistDir "..\dist\KotAWG"
@@ -150,12 +150,14 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   UninstExe: String;
   PrevDir: String;
-  ProgDataBin: String;
+  ProgDataDir: String;
+  LocalAppDataDir: String;
+  RoamingAppDataDir: String;
   ResultCode: Integer;
 begin
   Result := '';
   // Always stop running KotAWG & restore routes before replacing files (never on wizard Cancel).
-  // User settings in %LOCALAPPDATA%\KotAWG are NEVER touched and are 100% preserved.
+  // Without 'cleaninstall', user settings in %LOCALAPPDATA%\KotAWG are 100% preserved.
   CleanStopAndRestoreNetwork(False);
   if WizardIsTaskSelected('cleaninstall') then
   begin
@@ -166,11 +168,18 @@ begin
       Exec(UninstExe, '/VERYSILENT /NORESTART /SUPPRESSMSGBOXES', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
       Sleep(400);
     end;
+    Exec('schtasks.exe', '/Delete /F /TN "KotAWG AutoStart"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     if (PrevDir <> '') and DirExists(PrevDir) then
       DelTree(PrevDir, True, True, True);
-    ProgDataBin := ExpandConstant('{commonappdata}\{#MyAppName}\bin');
-    if DirExists(ProgDataBin) then
-      DelTree(ProgDataBin, True, True, True);
+    ProgDataDir := ExpandConstant('{commonappdata}\{#MyAppName}');
+    if DirExists(ProgDataDir) then
+      DelTree(ProgDataDir, True, True, True);
+    LocalAppDataDir := ExpandConstant('{localappdata}\{#MyAppName}');
+    if DirExists(LocalAppDataDir) then
+      DelTree(LocalAppDataDir, True, True, True);
+    RoamingAppDataDir := ExpandConstant('{userappdata}\{#MyAppName}');
+    if DirExists(RoamingAppDataDir) then
+      DelTree(RoamingAppDataDir, True, True, True);
   end;
 end;
 

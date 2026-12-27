@@ -17,7 +17,7 @@ from PySide6.QtGui import (
     QPolygonF,
     QRadialGradient,
 )
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from config_builder.models import RoutingMode
 from core.engine import GatewayState
@@ -82,6 +82,8 @@ class CatGatewayCircleButton(QWidget):
         self._pressed = False
         self._time = 0.0
         self._win_filter_installed = False
+        self._app_state_connected = False
+        self._mascot_scaled_pm: Optional[QPixmap] = None
         self._bg_cache_key: Optional[tuple] = None
         self._bg_cache_pm: Optional[QPixmap] = None
         self._status_font = QFont("SF Pro Text", 10, QFont.Weight.Bold)
@@ -102,20 +104,39 @@ class CatGatewayCircleButton(QWidget):
             if win is not None and win is not self:
                 win.installEventFilter(self)
                 self._win_filter_installed = True
+        if not self._app_state_connected:
+            app = QApplication.instance()
+            if app is not None:
+                app.applicationStateChanged.connect(self._on_app_state_changed)
+                self._app_state_connected = True
+
+    def _on_app_state_changed(self, _state) -> None:
+        self._sync_timer()
 
     def eventFilter(self, watched, event) -> bool:
         if watched is self.window() and event.type() in (
             QEvent.Type.WindowActivate,
             QEvent.Type.WindowDeactivate,
             QEvent.Type.WindowStateChange,
+            QEvent.Type.Hide,
+            QEvent.Type.Show,
         ):
             self._sync_timer()
         return super().eventFilter(watched, event)
 
-    def _sync_timer(self) -> None:
+    def _is_window_foreground(self) -> bool:
+        if not self.isVisible():
+            return False
         win = self.window()
-        win_active = bool(win is not None and win.isVisible() and win.isActiveWindow() and not win.isMinimized())
-        should_animate = self.isVisible() and win_active and (
+        if win is None or not win.isVisible() or win.isMinimized() or not win.isActiveWindow():
+            return False
+        app = QApplication.instance()
+        if app is not None and app.applicationState() != Qt.ApplicationState.ApplicationActive:
+            return False
+        return True
+
+    def _sync_timer(self) -> None:
+        should_animate = self._is_window_foreground() and (
             self._state in (GatewayState.STARTING, GatewayState.RUNNING, GatewayState.STOPPING)
             or self._hovered
             or self._pressed
@@ -157,8 +178,7 @@ class CatGatewayCircleButton(QWidget):
         self.update()
 
     def _on_tick(self) -> None:
-        win = self.window()
-        if not self.isVisible() or (win is not None and (not win.isVisible() or win.isMinimized() or not win.isActiveWindow())):
+        if not self._is_window_foreground():
             self._timer.stop()
             return
         self._time += 0.05
@@ -765,12 +785,14 @@ class CatGatewayCircleButton(QWidget):
             self._mascot_pm = pm
         if not self._mascot_pm.isNull():
             diam = 92
-            scaled = self._mascot_pm.scaled(
-                diam,
-                diam,
-                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                Qt.TransformationMode.SmoothTransformation,
-            )
+            if self._mascot_scaled_pm is None:
+                self._mascot_scaled_pm = self._mascot_pm.scaled(
+                    diam,
+                    diam,
+                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            scaled = self._mascot_scaled_pm
             clip = QPainterPath()
             clip.addEllipse(QPointF(cat_x, cat_y + 6.0), diam * 0.46, diam * 0.46)
             painter.save()

@@ -237,6 +237,7 @@ class _ManagedMihomoSession:
         self._route_params: dict[str, Any] = {}
         self._routes_modified: bool = False
         self._watchdog_stop: Optional[threading.Event] = None
+        self._watchdog_wake_w: Optional[socket.socket] = None
         self._cancel_start = threading.Event()
 
     def request_cancel_start(self) -> None:
@@ -380,11 +381,13 @@ class _ManagedMihomoSession:
 
                 if self._watchdog_stop is not None:
                     self._watchdog_stop.set()
+                self._wake_watchdog()
                 session_stop_evt = threading.Event()
                 self._watchdog_stop = session_stop_evt
+                child_pid = self._proc.pid if self._proc is not None else 0
                 threading.Thread(
                     target=self._watchdog_loop,
-                    args=(self._parent_pid, session_stop_evt),
+                    args=(self._parent_pid, child_pid, session_stop_evt),
                     daemon=True,
                 ).start()
 
@@ -443,6 +446,7 @@ class _ManagedMihomoSession:
             if self._watchdog_stop is not None:
                 self._watchdog_stop.set()
                 self._watchdog_stop = None
+            self._wake_watchdog()
             from core.api_client import MihomoApiClient
             from network.interface_detector import is_tun_adapter_present
             from network.route_guard import (
@@ -504,7 +508,88 @@ class _ManagedMihomoSession:
 
             return {"ok": True, "message": "Шлюз остановлен. Маршруты и DNS macOS восстановлены."}
 
-    def _watchdog_loop(self, watched_pid: int, stop_evt: threading.Event) -> None:
+    def _wake_watchdog(self) -> None:
+        w = self._watchdog_wake_w
+        if w is not None:
+            try:
+                w.send(b"\x01")
+            except OSError:
+                pass
+
+    def _watchdog_loop(self, watched_pid: int, child_pid: int, stop_evt: threading.Event) -> None:
+        """Event-driven process exit monitor using macOS kqueue EVFILT_PROC/NOTE_EXIT (0 idle wakeups, <1ms reaction)."""
+        import select as _select
+
+        kqueue_fn = getattr(_select, "kqueue", None)
+        kevent_fn = getattr(_select, "kevent", None)
+        if sys.platform == "darwin" and callable(kqueue_fn) and callable(kevent_fn):
+            kq = None
+            wake_r: Optional[socket.socket] = None
+            wake_w: Optional[socket.socket] = None
+            try:
+                wake_r, wake_w = socket.socketpair()
+                wake_r.setblocking(False)
+                wake_w.setblocking(False)
+                self._watchdog_wake_w = wake_w
+                kq = kqueue_fn()
+                changelist = [
+                    kevent_fn(
+                        wake_r.fileno(),
+                        filter=_select.KQ_FILTER_READ,
+                        flags=_select.KQ_EV_ADD | _select.KQ_EV_ENABLE,
+                    )
+                ]
+                monitored = 0
+                for pid in (watched_pid, child_pid):
+                    if pid > 1:
+                        changelist.append(
+                            kevent_fn(
+                                pid,
+                                filter=_select.KQ_FILTER_PROC,
+                                flags=_select.KQ_EV_ADD | _select.KQ_EV_ENABLE | _select.KQ_EV_ONESHOT,
+                                fflags=_select.KQ_NOTE_EXIT,
+                            )
+                        )
+                        monitored += 1
+                if monitored > 0:
+                    kq.control(changelist, 0, 0)
+                    while not stop_evt.is_set():
+                        try:
+                            events = kq.control(None, 4)
+                        except InterruptedError:
+                            continue
+                        for ev in events:
+                            if ev.filter == _select.KQ_FILTER_READ:
+                                try:
+                                    wake_r.recv(64)
+                                except OSError:
+                                    pass
+                                return
+                            if ev.filter == _select.KQ_FILTER_PROC:
+                                if not stop_evt.is_set():
+                                    self.stop()
+                                return
+                    return
+            except OSError:
+                if not stop_evt.is_set() and (
+                    (watched_pid > 1 and not _is_pid_alive(watched_pid)) or not self.is_running
+                ):
+                    self.stop()
+                    return
+            finally:
+                self._watchdog_wake_w = None
+                if kq is not None:
+                    try:
+                        kq.close()
+                    except OSError:
+                        pass
+                for s in (wake_r, wake_w):
+                    if s is not None:
+                        try:
+                            s.close()
+                        except OSError:
+                            pass
+
         while not stop_evt.wait(8.0):
             if watched_pid > 1 and not _is_pid_alive(watched_pid):
                 self.stop()

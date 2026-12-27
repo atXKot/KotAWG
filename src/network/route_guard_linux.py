@@ -426,14 +426,11 @@ def apply_intercept_metrics(
     else:
         remove_nrpt_dns_shield(clean_tun_dns)
 
-    # Ensure Linux routes ALL internet & Fake-IP traffic through kotawg0 (table 2022)
-    # even when AmneziaVPN installs 0.0.0.0/1 & 128.0.0.0/1 in `table main`!
-    # Mihomo's auto-route inserts `9001: not from all dport 53 lookup main suppress_prefixlength 0`,
-    # which does NOT suppress /1 routes — short-circuiting non-DNS traffic straight to `amn0`
-    # while Fake-IP 198.19.0.0/16 gets blackholed!
+    # Ensure LAN / multicast / ICS subnets ALWAYS bypass table 2022 (kotawg0) in the Linux kernel,
+    # AND when AmneziaVPN is active, ensure ALL internet & Fake-IP traffic enters kotawg0 cleanly!
     added_ip_rules: list[list[str]] = []
-    if use_split_slash1 and clean_vpn:
-        # 1. Bypass table 2022 for LAN subnets, ALL VPN server /32 endpoints (incl. pre-existing!), and VPN DNS prefixes
+    if use_split_slash1:
+        # 1. Bypass table 2022 for LAN subnets, multicast, ALL VPN server /32 endpoints, and VPN DNS prefixes
         bypass_to_main = [
             "127.0.0.0/8",
             "10.0.0.0/8",
@@ -458,26 +455,27 @@ def apply_intercept_metrics(
                 _run_root_cmd([_ip_bin(), *rule_args], timeout=3.0)
             added_ip_rules.append(rule_args)
 
-        # 2. Ensure Fake-IP range ALWAYS enters kotawg0 (table 2022)
-        fakeip_rule = ["-4", "rule", "add", "pref", "8994", "to", clean_fake_ip_cidr, "lookup", "2022"]
-        if tuple(fakeip_rule) not in already_installed:
-            _run_root_cmd([_ip_bin(), *fakeip_rule], timeout=3.0)
-        added_ip_rules.append(fakeip_rule)
+        if clean_vpn:
+            # 2. Ensure Fake-IP range ALWAYS enters kotawg0 (table 2022)
+            fakeip_rule = ["-4", "rule", "add", "pref", "8994", "to", clean_fake_ip_cidr, "lookup", "2022"]
+            if tuple(fakeip_rule) not in already_installed:
+                _run_root_cmd([_ip_bin(), *fakeip_rule], timeout=3.0)
+            added_ip_rules.append(fakeip_rule)
 
-        # 3. Remove ONLY Mihomo's `suppress_prefixlength 0` rule (pref 9000..9010) so AmneziaVPN's /1
-        # routes in `main` never bypass kotawg0, while NEVER deleting wg-quick's pref 32764/32765 rule!
-        rules_ok, rules_out = _run_root_cmd([_ip_bin(), "-4", "rule", "show"], timeout=3.0)
-        if rules_ok:
-            for ln in rules_out.splitlines():
-                if "suppress_prefixlength 0" in ln and "lookup main" in ln:
-                    m_pref = re.match(r"^\s*(\d+):", ln)
-                    if m_pref:
-                        pref_num = int(m_pref.group(1))
-                        if 9000 <= pref_num <= 9010:
-                            _run_root_cmd(
-                                [_ip_bin(), "-4", "rule", "del", "pref", str(pref_num), "suppress_prefixlength", "0"],
-                                timeout=3.0,
-                            )
+            # 3. Remove ONLY Mihomo's `suppress_prefixlength 0` rule (pref 9000..9010) so AmneziaVPN's /1
+            # routes in `main` never bypass kotawg0, while NEVER deleting wg-quick's pref 32764/32765 rule!
+            rules_ok, rules_out = _run_root_cmd([_ip_bin(), "-4", "rule", "show"], timeout=3.0)
+            if rules_ok:
+                for ln in rules_out.splitlines():
+                    if "suppress_prefixlength 0" in ln and "lookup main" in ln:
+                        m_pref = re.match(r"^\s*(\d+):", ln)
+                        if m_pref:
+                            pref_num = int(m_pref.group(1))
+                            if 9000 <= pref_num <= 9010:
+                                _run_root_cmd(
+                                    [_ip_bin(), "-4", "rule", "del", "pref", str(pref_num), "suppress_prefixlength", "0"],
+                                    timeout=3.0,
+                                )
 
     # Also persist previously added rules so rapid hot-reloads never leak them
     prev_rules = existing_backup.get("added_ip_rules") if isinstance(existing_backup.get("added_ip_rules"), list) else []
