@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import ctypes
 import logging
+import socket
+import sys
 from typing import Optional
 
 import psutil
@@ -21,11 +24,51 @@ DEFAULT_VPN_FALLBACK_MTU = 1420
 _WG_LIKE_TOKENS = ("amnezia", "awg", "amn", "wg", "wireguard")
 
 
+class _MIB_IPINTERFACE_ROW(ctypes.Structure):
+    """Minimal x64/x86 Windows MIB_IPINTERFACE_ROW layout (NlMtu at byte offset 152)."""
+
+    _fields_ = [
+        ("Family", ctypes.c_uint16),
+        ("_pad0", ctypes.c_uint8 * 6),
+        ("InterfaceLuid", ctypes.c_uint64),
+        ("InterfaceIndex", ctypes.c_uint32),
+        ("_raw", ctypes.c_uint8 * 168),
+    ]
+
+
+def _get_windows_nl_mtu(iface_name: str) -> Optional[int]:
+    """Read real IPv4 NlMtu on Windows via iphlpapi.GetIpInterfaceEntry (matches Get-NetIPInterface)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        iphlpapi = ctypes.WinDLL("iphlpapi", use_last_error=True)
+        luid = ctypes.c_uint64(0)
+        rc = iphlpapi.ConvertInterfaceAliasToLuid(ctypes.c_wchar_p(iface_name), ctypes.byref(luid))
+        if rc != 0:
+            return None
+        row = _MIB_IPINTERFACE_ROW()
+        row.Family = socket.AF_INET
+        row.InterfaceLuid = luid.value
+        rc2 = iphlpapi.GetIpInterfaceEntry(ctypes.byref(row))
+        if rc2 != 0:
+            return None
+        nl_mtu = int.from_bytes(bytes(row._raw[132:136]), "little")
+        if MIN_TUN_MTU <= nl_mtu <= MAX_TUN_MTU:
+            return nl_mtu
+    except Exception as exc:
+        logger.debug("GetIpInterfaceEntry failed for %s: %s", iface_name, exc)
+    return None
+
+
 def get_interface_mtu(iface_name: str) -> Optional[int]:
-    """Return the active OS MTU for `iface_name` via syscall-only psutil.net_if_stats()."""
+    """Return the active OS MTU for `iface_name` (Win32 NlMtu on Windows, psutil syscall elsewhere)."""
     target = str(iface_name or "").strip()
     if not target:
         return None
+    if sys.platform == "win32":
+        win_mtu = _get_windows_nl_mtu(target)
+        if win_mtu is not None:
+            return win_mtu
     try:
         stats = psutil.net_if_stats()
     except Exception as exc:
