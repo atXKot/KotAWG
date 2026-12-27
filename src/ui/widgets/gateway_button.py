@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import time
 from typing import Optional
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
@@ -82,7 +81,6 @@ class CatGatewayCircleButton(QWidget):
         self._hovered = False
         self._pressed = False
         self._time = 0.0
-        self._anim_until: float = 0.0
         self._win_filter_installed = False
         self._bg_cache_key: Optional[tuple] = None
         self._bg_cache_pm: Optional[QPixmap] = None
@@ -95,7 +93,7 @@ class CatGatewayCircleButton(QWidget):
         self.setToolTip("KotAWG")
 
         self._timer = QTimer(self)
-        self._timer.setInterval(100)  # 10 FPS during transitions/hover; 0 FPS steady-state & hidden (macOS App Nap friendly)
+        self._timer.setInterval(50)  # Smooth 20 FPS ONLY when running/hovering & window focused (0% idle CPU!)
         self._timer.timeout.connect(self._on_tick)
 
     def _ensure_window_filter(self) -> None:
@@ -116,11 +114,9 @@ class CatGatewayCircleButton(QWidget):
 
     def _sync_timer(self) -> None:
         win = self.window()
-        win_active = bool(win is not None and win.isActiveWindow() and not win.isMinimized())
-        running_burst = self._state == GatewayState.RUNNING and (time.monotonic() < self._anim_until)
+        win_active = bool(win is not None and win.isVisible() and win.isActiveWindow() and not win.isMinimized())
         should_animate = self.isVisible() and win_active and (
-            self._state in (GatewayState.STARTING, GatewayState.STOPPING)
-            or running_burst
+            self._state in (GatewayState.STARTING, GatewayState.RUNNING, GatewayState.STOPPING)
             or self._hovered
             or self._pressed
         )
@@ -148,8 +144,6 @@ class CatGatewayCircleButton(QWidget):
 
     def set_state(self, state: GatewayState) -> None:
         self._state = state
-        if state == GatewayState.RUNNING:
-            self._anim_until = time.monotonic() + 4.5
         busy = state in (GatewayState.STARTING, GatewayState.STOPPING)
         self.setCursor(
             Qt.CursorShape.BusyCursor if busy else Qt.CursorShape.PointingHandCursor
@@ -160,26 +154,14 @@ class CatGatewayCircleButton(QWidget):
     def set_routing_mode(self, mode: RoutingMode) -> None:
         self._routing_mode = mode
         self._bg_cache_key = None
-        if self._state == GatewayState.RUNNING:
-            self._anim_until = time.monotonic() + 3.0
-            self._sync_timer()
         self.update()
 
     def _on_tick(self) -> None:
         win = self.window()
-        if not self.isVisible() or (win is not None and (win.isMinimized() or not win.isActiveWindow())):
+        if not self.isVisible() or (win is not None and (not win.isVisible() or win.isMinimized() or not win.isActiveWindow())):
             self._timer.stop()
             return
-        if (
-            self._state == GatewayState.RUNNING
-            and not self._hovered
-            and not self._pressed
-            and time.monotonic() >= self._anim_until
-        ):
-            self._timer.stop()
-            self.update()
-            return
-        self._time += 0.10
+        self._time += 0.05
         self.update()
 
     def enterEvent(self, event) -> None:

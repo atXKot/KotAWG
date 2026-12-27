@@ -159,6 +159,7 @@ class ConnectionsTelemetryWorker(QThread):
         prev_conn_bytes: dict[str, tuple[int, int]],
         dt: float,
         first_tick: bool,
+        compute_speed: bool = True,
     ) -> tuple[StreamTrafficSnapshot, bool]:
         conns = data.get("connections") or []
         snap = StreamTrafficSnapshot(
@@ -190,8 +191,9 @@ class ConnectionsTelemetryWorker(QThread):
                 has_any_delta = True
             snap.rx_delta_bytes[stream] += delta_dl
             snap.tx_delta_bytes[stream] += delta_ul
-            snap.rx_bps[stream] += delta_dl / dt
-            snap.tx_bps[stream] += delta_ul / dt
+            if compute_speed:
+                snap.rx_bps[stream] += delta_dl / dt
+                snap.tx_bps[stream] += delta_ul / dt
             prev_conn_bytes[cid] = (dl, ul)
 
         if len(prev_conn_bytes) > len(active_ids):
@@ -232,7 +234,7 @@ class ConnectionsTelemetryWorker(QThread):
                             dt = max(0.2, now - last_ts)
                             last_ts = now
                             snap, is_idle_zero = self._process_connections_payload(
-                                resp.json(), prev_conn_bytes, dt, first_tick
+                                resp.json(), prev_conn_bytes, dt, first_tick, compute_speed=False
                             )
                             first_tick = False
                             if not (is_idle_zero and last_was_idle_zero) and self._running:

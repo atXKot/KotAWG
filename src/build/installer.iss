@@ -48,6 +48,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Создать ярлык на рабочем столе"; GroupDescription: "Дополнительные значки:"
 Name: "autostart"; Description: "Запускать KotAWG автоматически при входе в Windows (свёрнутым в трей)"; GroupDescription: "Автозапуск:"; Flags: unchecked
+Name: "cleaninstall"; Description: "Чистая установка приложения (полностью удалить предыдущую версию с сохранением настроек)"; GroupDescription: "Параметры установки:"; Flags: unchecked
 
 #ifndef SourceDistDir
   #define SourceDistDir "..\dist\KotAWG"
@@ -148,17 +149,28 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   UninstExe: String;
+  PrevDir: String;
+  ProgDataBin: String;
   ResultCode: Integer;
 begin
   Result := '';
-  // Clean upgrade: stop running KotAWG only once user commits to installing (never on wizard Cancel).
+  // Always stop running KotAWG & restore routes before replacing files (never on wizard Cancel).
   // User settings in %LOCALAPPDATA%\KotAWG are NEVER touched and are 100% preserved.
   CleanStopAndRestoreNetwork(False);
-  UninstExe := RemoveQuotes(GetPreviousUninstallString());
-  if (UninstExe <> '') and FileExists(UninstExe) then
+  if WizardIsTaskSelected('cleaninstall') then
   begin
-    Exec(UninstExe, '/VERYSILENT /NORESTART /SUPPRESSMSGBOXES', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-    Sleep(400);
+    UninstExe := RemoveQuotes(GetPreviousUninstallString());
+    PrevDir := RemoveBackslashUnlessRoot(RemoveQuotes(GetPreviousInstallLocation()));
+    if (UninstExe <> '') and FileExists(UninstExe) then
+    begin
+      Exec(UninstExe, '/VERYSILENT /NORESTART /SUPPRESSMSGBOXES', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+      Sleep(400);
+    end;
+    if (PrevDir <> '') and DirExists(PrevDir) then
+      DelTree(PrevDir, True, True, True);
+    ProgDataBin := ExpandConstant('{commonappdata}\{#MyAppName}\bin');
+    if DirExists(ProgDataBin) then
+      DelTree(ProgDataBin, True, True, True);
   end;
 end;
 

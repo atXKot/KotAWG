@@ -109,6 +109,7 @@ if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
     echo "KotAWG ${APP_VERSION} Universal Linux x86_64 Installer"
     echo "Usage:"
     echo "  chmod +x $(basename "$0") && ./$(basename "$0")            Install or upgrade KotAWG"
+    echo "  ./$(basename "$0") --clean                                 Clean install (remove old binaries/cache, keep user settings)"
     echo "  ./$(basename "$0") --uninstall                             Uninstall KotAWG"
     exit 0
 fi
@@ -117,6 +118,11 @@ _elevate_if_needed "$@"
 
 if [ "${1:-}" = "--uninstall" ]; then
     _do_uninstall
+fi
+
+CLEAN_INSTALL=0
+if [ "${1:-}" = "--clean" ]; then
+    CLEAN_INSTALL=1
 fi
 
 ARCH="$(uname -m)"
@@ -141,6 +147,10 @@ if [ -x "${INSTALL_DIR}/KotAWG" ]; then
     "${INSTALL_DIR}/KotAWG" --restore-routes 2>/dev/null || true
 fi
 rm -f "${SOCK_PATH}"
+if [ "${CLEAN_INSTALL}" -eq 1 ]; then
+    echo "==> Clean install requested: removing previous binaries and /var/lib/kotawg (preserving ~/.config/KotAWG)..."
+    rm -rf "${INSTALL_DIR}" /var/lib/kotawg
+fi
 
 TMP_EXTRACT="$(mktemp -d /tmp/kotawg_install.XXXXXX)"
 trap 'rm -rf "$TMP_EXTRACT"' EXIT

@@ -1471,13 +1471,17 @@ class MainWindow(QMainWindow):
     def _is_dashboard_foreground(self) -> bool:
         return bool(
             self.isVisible()
+            and self.isActiveWindow()
             and not self.isMinimized()
             and self._stack.currentWidget() is self._dashboard_page
         )
 
     def _sync_telemetry_power_mode(self) -> None:
+        fg = self._is_dashboard_foreground()
         if self._conn_worker is not None:
-            self._conn_worker.set_background_mode(not self._is_dashboard_foreground())
+            self._conn_worker.set_background_mode(not fg)
+        if fg and self._engine.state == GatewayState.RUNNING:
+            self._refresh_traffic_stats_ui()
 
     def _start_log_worker(self) -> None:
         if self._engine.state != GatewayState.RUNNING or not self._diagnostics_page.logs_recording_enabled:
@@ -1559,8 +1563,8 @@ class MainWindow(QMainWindow):
         vpn_rx = snapshot.rx_delta_bytes.get(StreamType.TUNNEL_1, 0) + snapshot.rx_delta_bytes.get(StreamType.TUNNEL_2, 0)
         vpn_tx = snapshot.tx_delta_bytes.get(StreamType.TUNNEL_1, 0) + snapshot.tx_delta_bytes.get(StreamType.TUNNEL_2, 0)
         self._traffic_stats.record_delta(ru_rx, ru_tx, vpn_rx, vpn_tx)
-        # Skip expensive Qt widget repaints while hidden in tray, minimized, or viewing another page
-        if self.isVisible() and not self.isMinimized() and self._stack.currentWidget() is self._dashboard_page:
+        # Skip expensive Qt widget repaints while hidden in tray, minimized, behind another window, or viewing another page
+        if self._is_dashboard_foreground():
             self._dashboard_page.update_telemetry(snapshot)
             self._refresh_traffic_stats_ui()
 
@@ -1780,7 +1784,7 @@ class MainWindow(QMainWindow):
 
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
-        if event.type() == QEvent.Type.WindowStateChange:
+        if event.type() in (QEvent.Type.WindowStateChange, QEvent.Type.ActivationChange):
             self._sync_telemetry_power_mode()
 
     def _restore_from_tray(self) -> None:

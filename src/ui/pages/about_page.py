@@ -82,7 +82,7 @@ class BigCatLogoWidget(QWidget):
         self.setFixedSize(270, 270)
 
         self._timer = QTimer(self)
-        self._timer.setInterval(100)  # 10 FPS ONLY while About page is visible AND window is focused
+        self._timer.setInterval(50)  # Smooth 20 FPS ONLY while About page is visible AND window is focused
         self._timer.timeout.connect(self._on_tick)
 
     def _sync_timer(self) -> None:
