@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from typing import Optional
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QThread, Signal
 from PySide6.QtGui import QColor, QIcon, QIntValidator, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QComboBox,
@@ -35,6 +35,7 @@ from config_builder.models import (
 from core.engine import GatewayState
 from core.ws_streams import StreamTrafficSnapshot
 from network.interface_detector import NetworkAdapterInfo
+from network.mtu_probe import MtuProbeResult, probe_recommended_mtu
 from utils.i18n import get_language, tr
 from version import APP_GITHUB_REPO, APP_VERSION
 from ui.theme import ThemePalette
@@ -194,6 +195,24 @@ class GeoSourcesDialog(QDialog):
         return self._geoip_edit.text().strip(), self._geosite_edit.text().strip()
 
 
+class _MtuProbeWorker(QThread):
+    """Background worker that measures real Path MTU across multiple public hosts without blocking UI."""
+
+    progress = Signal(str)
+    finished_probe = Signal(object)
+
+    def __init__(self, current_mtu: int, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._current_mtu = current_mtu
+
+    def run(self) -> None:
+        result = probe_recommended_mtu(
+            self._current_mtu,
+            progress_cb=lambda msg: self.progress.emit(msg),
+        )
+        self.finished_probe.emit(result)
+
+
 class DashboardPage(QWidget):
     """Main control screen: circular glowing cat button, 3 modes, AmneziaVPN monitor, MTU, GeoData, Mihomo updater & stream cards."""
 
@@ -221,6 +240,8 @@ class DashboardPage(QWidget):
         self._updating_combos = False
         self._current_mode = RoutingMode.SPLIT_RU_VPN
         self._last_applied_mtu = 1500
+        self._mtu_worker: Optional[_MtuProbeWorker] = None
+        self._last_mtu_probe_result: Optional[MtuProbeResult] = None
         self._geoip_url = DEFAULT_GEOIP_URL
         self._geosite_url = DEFAULT_GEOSITE_URL
         self._core_version = "—"
@@ -514,7 +535,37 @@ class DashboardPage(QWidget):
         self._mtu_apply_btn.clicked.connect(self._on_apply_mtu_btn_clicked)
         mtu_flow.addWidget(self._mtu_apply_btn)
 
+        self._mtu_check_btn = QPushButton(tr("dash_mtu_check"))
+        self._mtu_check_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._mtu_check_btn.setToolTip(
+            "Замерить максимальный размер пакета без фрагментации (PMTUD) и получить рекомендацию"
+        )
+        self._mtu_check_btn.clicked.connect(self._on_check_mtu_clicked)
+        mtu_flow.addWidget(self._mtu_check_btn)
+
         tools_vbox.addLayout(mtu_flow)
+
+        # Compact inline MTU probe result banner (hidden until user clicks "Проверить MTU")
+        self._mtu_probe_frame = QFrame()
+        self._mtu_probe_frame.setObjectName("CardAlt")
+        self._mtu_probe_frame.setVisible(False)
+        probe_row = QHBoxLayout(self._mtu_probe_frame)
+        probe_row.setContentsMargins(12, 8, 12, 8)
+        probe_row.setSpacing(10)
+
+        self._mtu_probe_lbl = QLabel("")
+        self._mtu_probe_lbl.setWordWrap(True)
+        self._mtu_probe_lbl.setMinimumWidth(0)
+        probe_row.addWidget(self._mtu_probe_lbl, 1)
+
+        self._mtu_use_rec_btn = QPushButton("")
+        self._mtu_use_rec_btn.setObjectName("PrimaryButton")
+        self._mtu_use_rec_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._mtu_use_rec_btn.setVisible(False)
+        self._mtu_use_rec_btn.clicked.connect(self._on_use_recommended_mtu_clicked)
+        probe_row.addWidget(self._mtu_use_rec_btn, 0)
+
+        tools_vbox.addWidget(self._mtu_probe_frame)
 
         # Row 2: GeoIP / GeoSite Updater + Sources URL button (responsive single-row / 2-row)
         self._geo_container = QVBoxLayout()
@@ -639,6 +690,17 @@ class DashboardPage(QWidget):
         self._refresh_btn.setText("↻ Refresh" if is_en else "↻ Обновить")
         self._mtu_unit_lbl.setText("bytes" if is_en else "байт")
         self._mtu_apply_btn.setText(tr("dash_mtu_apply"))
+        if self._mtu_worker is not None and self._mtu_worker.isRunning():
+            self._mtu_check_btn.setText(tr("dash_mtu_checking"))
+        else:
+            self._mtu_check_btn.setText(tr("dash_mtu_check"))
+        self._mtu_check_btn.setToolTip(
+            "Measure maximum unfragmented packet size (PMTUD) across multiple hosts and recommend MTU"
+            if is_en
+            else "Замерить максимальный размер пакета без фрагментации (PMTUD) и получить рекомендацию"
+        )
+        if self._last_mtu_probe_result is not None:
+            self._render_mtu_probe_result(self._last_mtu_probe_result)
         self._geo_lbl.setText(tr("dash_geo_label"))
         self._geo_sources_btn.setText(tr("dash_geo_sources"))
         self._geo_update_btn.setText(tr("dash_geo_update"))
@@ -888,6 +950,8 @@ class DashboardPage(QWidget):
         self._refresh_stats_theme()
         self._core_ver_lbl.setStyleSheet(f"font-weight: 700; color: {palette.accent};")
         self._app_ver_lbl.setStyleSheet(f"font-weight: 700; color: {palette.accent};")
+        if self._last_mtu_probe_result is not None:
+            self._render_mtu_probe_result(self._last_mtu_probe_result)
 
     def _on_mode_btn_clicked(self, mode: RoutingMode) -> None:
         if mode == self._current_mode:
@@ -978,6 +1042,108 @@ class DashboardPage(QWidget):
 
     def current_mtu(self) -> int:
         return self._parse_mtu_text()
+
+    def _on_check_mtu_clicked(self) -> None:
+        if self._mtu_worker is not None and self._mtu_worker.isRunning():
+            return
+        cur = self._parse_mtu_text()
+        self._mtu_check_btn.setEnabled(False)
+        self._mtu_check_btn.setText(tr("dash_mtu_checking"))
+        self._mtu_use_rec_btn.setVisible(False)
+        self._mtu_probe_frame.setVisible(True)
+        p = self._palette
+        self._mtu_probe_frame.setStyleSheet(
+            f"QFrame#CardAlt {{ background-color: {p.bg_card_alt}; border: 1px solid {p.border_strong}; border-radius: 10px; }}"
+        )
+        en = get_language() == "en"
+        self._mtu_probe_lbl.setStyleSheet(f"color: {p.text_secondary}; font-size: 13px; background: transparent;")
+        self._mtu_probe_lbl.setText("Measuring MTU..." if en else "Замеряю MTU...")
+
+        worker = _MtuProbeWorker(cur, self)
+        worker.progress.connect(self._on_mtu_probe_progress)
+        worker.finished_probe.connect(self._on_mtu_probe_finished)
+        worker.finished.connect(worker.deleteLater)
+        self._mtu_worker = worker
+        worker.start()
+
+    def _on_mtu_probe_progress(self, msg: str) -> None:
+        en = get_language() == "en"
+        prefix = "Checking" if en else "Проверка"
+        self._mtu_probe_lbl.setText(f"{prefix} {msg} ...")
+
+    def _on_mtu_probe_finished(self, result: object) -> None:
+        self._mtu_worker = None
+        self._mtu_check_btn.setEnabled(True)
+        self._mtu_check_btn.setText(tr("dash_mtu_check"))
+        if isinstance(result, MtuProbeResult):
+            self._last_mtu_probe_result = result
+            self._render_mtu_probe_result(result)
+
+    def _render_mtu_probe_result(self, result: MtuProbeResult) -> None:
+        en = get_language() == "en"
+        p = self._palette
+        parts = [f"{m.host}: {m.mtu}" if m.ok and m.mtu is not None else f"{m.host}: —" for m in result.measurements]
+        details = ", ".join(parts)
+        cur = result.current_mtu
+        rec = result.recommended_mtu
+
+        self._mtu_probe_frame.setVisible(True)
+        if result.status == "icmp_blocked" or rec is None:
+            self._mtu_use_rec_btn.setVisible(False)
+            self._mtu_probe_frame.setStyleSheet(
+                f"QFrame#CardAlt {{ background-color: {p.warning_bg}; border: 1px solid {p.warning}; border-radius: 10px; }}"
+            )
+            self._mtu_probe_lbl.setStyleSheet(f"color: {p.text_primary}; font-size: 13px; background: transparent;")
+            self._mtu_probe_lbl.setText(
+                f"Could not measure MTU (ICMP blocked or hosts unreachable: {details})."
+                if en
+                else f"Не удалось замерить MTU (ICMP заблокирован или нет ответа от хостов: {details})."
+            )
+            return
+
+        if result.status == "optimal":
+            self._mtu_use_rec_btn.setVisible(False)
+            self._mtu_probe_frame.setStyleSheet(
+                f"QFrame#CardAlt {{ background-color: {p.direct_bg}; border: 1px solid {p.direct_color}; border-radius: 10px; }}"
+            )
+            self._mtu_probe_lbl.setStyleSheet(f"color: {p.text_primary}; font-size: 13px; background: transparent;")
+            self._mtu_probe_lbl.setText(
+                f"✓ Current MTU {cur} is optimal (measured: {rec} • {details})."
+                if en
+                else f"✓ Текущее значение MTU {cur} оптимально (замер: {rec} • {details})."
+            )
+            return
+
+        self._mtu_probe_frame.setStyleSheet(
+            f"QFrame#CardAlt {{ background-color: {p.warning_bg}; border: 1px solid {p.warning}; border-radius: 10px; }}"
+        )
+        self._mtu_probe_lbl.setStyleSheet(f"color: {p.text_primary}; font-size: 13px; background: transparent;")
+        if result.status == "too_high":
+            msg = (
+                f"Current MTU {cur} is too high (risk of fragmentation). Recommended: {rec} ({details})."
+                if en
+                else f"Текущее MTU {cur} слишком высокое (возможна фрагментация и зависания). Рекомендуется поставить {rec} ({details})."
+            )
+        else:
+            msg = (
+                f"Current MTU {cur} is lower than optimal. Recommended: {rec} ({details})."
+                if en
+                else f"Текущее MTU {cur} занижено. Рекомендуется поставить {rec} ({details})."
+            )
+        self._mtu_probe_lbl.setText(msg)
+        self._mtu_use_rec_btn.setText(f"Set {rec}" if en else f"Поставить {rec}")
+        self._mtu_use_rec_btn.setVisible(True)
+
+    def _on_use_recommended_mtu_clicked(self) -> None:
+        res = self._last_mtu_probe_result
+        if res is None or res.recommended_mtu is None:
+            return
+        rec = res.recommended_mtu
+        self._apply_mtu_value(rec)
+        # Refresh inline verdict to reflect the newly applied optimal value
+        res.current_mtu = rec
+        res.status = "optimal"
+        self._render_mtu_probe_result(res)
 
     def set_geodata_urls(self, geoip_url: str, geosite_url: str) -> None:
         self._geoip_url = geoip_url or DEFAULT_GEOIP_URL

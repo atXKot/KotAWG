@@ -609,7 +609,7 @@ def generate_mihomo_config(
         "allow-lan": allow_lan,
         "bind-address": "*" if allow_lan else "127.0.0.1",
         "mode": "rule",
-        "log-level": "info",
+        "log-level": "warning",
         "ipv6": False,
         "unified-delay": True,
         "tcp-concurrent": bool(app_config.tcp_concurrent),

@@ -6,11 +6,12 @@ import copy
 import logging
 import re
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Callable, Optional
 
-from PySide6.QtCore import QPointF, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QEvent, QPointF, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QColor, QFont, QIcon, QPainter, QPen, QPixmap, QResizeEvent
 from PySide6.QtWidgets import (
     QApplication,
@@ -509,7 +510,7 @@ class MainWindow(QMainWindow):
         self._sleep_watch_wall: float = time.time()
         self._sleep_watch_mono: float = time.monotonic()
         self._mac_sleep_watch_timer = QTimer(self)
-        self._mac_sleep_watch_timer.setInterval(5000)
+        self._mac_sleep_watch_timer.setInterval(15000)
         self._mac_sleep_watch_timer.timeout.connect(self._on_mac_sleep_watch_tick)
 
         self._net_recovery_timer = QTimer(self)
@@ -534,7 +535,7 @@ class MainWindow(QMainWindow):
         if self._engine.state != GatewayState.RUNNING:
             self._mac_sleep_watch_timer.stop()
             return
-        if (wall_dt - mono_dt >= 4.0) or (wall_dt >= 15.0):
+        if (wall_dt - mono_dt >= 4.0) or (wall_dt >= 28.0):
             self._on_network_recovered("sleep_wake")
 
     def _on_network_recovered(self, reason: str) -> None:
@@ -654,6 +655,7 @@ class MainWindow(QMainWindow):
             if self._last_snapshot is not None and self._engine.state == GatewayState.RUNNING:
                 self._dashboard_page.update_telemetry(self._last_snapshot)
             self._refresh_traffic_stats_ui()
+        self._sync_telemetry_power_mode()
 
     def _build_nav_spec(self) -> list[tuple[str, str, str]]:
         return [
@@ -1466,11 +1468,27 @@ class MainWindow(QMainWindow):
         self._tray.set_gateway_state(state)
         self.setWindowIcon(build_app_icon(active=(state == GatewayState.RUNNING)))
 
+    def _is_dashboard_foreground(self) -> bool:
+        return bool(
+            self.isVisible()
+            and not self.isMinimized()
+            and self._stack.currentWidget() is self._dashboard_page
+        )
+
+    def _sync_telemetry_power_mode(self) -> None:
+        if self._conn_worker is not None:
+            self._conn_worker.set_background_mode(not self._is_dashboard_foreground())
+
     def _start_log_worker(self) -> None:
         if self._engine.state != GatewayState.RUNNING or not self._diagnostics_page.logs_recording_enabled:
             return
         if self._log_worker is not None and self._log_worker.isRunning():
             return
+        threading.Thread(
+            target=self._engine.api_client.set_log_level,
+            args=("info",),
+            daemon=True,
+        ).start()
         self._log_worker = CoreLogWorker(
             port=self._engine.active_api_port,
             secret=self._engine.api_secret,
@@ -1483,6 +1501,12 @@ class MainWindow(QMainWindow):
         if self._log_worker is not None:
             w = self._log_worker
             self._log_worker = None
+            if self._engine.state == GatewayState.RUNNING:
+                threading.Thread(
+                    target=self._engine.api_client.set_log_level,
+                    args=("warning",),
+                    daemon=True,
+                ).start()
             try:
                 w.log_received.disconnect()
             except Exception:
@@ -1509,6 +1533,7 @@ class MainWindow(QMainWindow):
         self._conn_worker = ConnectionsTelemetryWorker(
             port=active_port,
             secret=self._engine.api_secret,
+            background=not self._is_dashboard_foreground(),
             parent=self,
         )
         self._conn_worker.snapshot_ready.connect(self._on_telemetry_snapshot)
@@ -1745,10 +1770,24 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         self._apply_sidebar_layout(force=False)
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._sync_telemetry_power_mode()
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self._sync_telemetry_power_mode()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self._sync_telemetry_power_mode()
+
     def _restore_from_tray(self) -> None:
         self.showNormal()
         self.raise_()
         self.activateWindow()
+        self._sync_telemetry_power_mode()
         if self._stack.currentWidget() is self._dashboard_page:
             if self._last_snapshot is not None and self._engine.state == GatewayState.RUNNING:
                 self._dashboard_page.update_telemetry(self._last_snapshot)

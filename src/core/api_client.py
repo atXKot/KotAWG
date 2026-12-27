@@ -230,6 +230,22 @@ class MihomoApiClient:
         except requests.RequestException:
             return False
 
+    def set_log_level(self, level: str = "warning", timeout: float = 1.5) -> bool:
+        """Dynamically switch Mihomo log-level ('warning' idle vs 'info' when Diagnostics recording is ON)."""
+        base, headers = self._endpoint_and_headers()
+        try:
+            resp = self._get_session().patch(
+                f"{base}/configs",
+                json={"log-level": str(level)},
+                headers=headers,
+                proxies=_NO_PROXY,
+                timeout=timeout,
+            )
+            return resp.status_code in (200, 204)
+        except requests.RequestException as exc:
+            logger.debug("set_log_level(%s) PATCH failed: %s", level, exc)
+            return False
+
     def disable_tun(self, timeout: float = 1.2) -> bool:
         """Cleanly close KotAWG inside Mihomo (sing-tun Close) before stopping the process."""
         base, headers = self._endpoint_and_headers()

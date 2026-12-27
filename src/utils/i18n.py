@@ -114,6 +114,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "dash_mode_label": {"ru": "Трафик пойдёт как:", "en": "Traffic goes via:"},
     "dash_mtu_label": {"ru": "MTU (tun.mtu):", "en": "MTU (tun.mtu):"},
     "dash_mtu_apply": {"ru": "Применить", "en": "Apply"},
+    "dash_mtu_check": {"ru": "Проверить MTU", "en": "Check MTU"},
+    "dash_mtu_checking": {"ru": "Проверка...", "en": "Checking..."},
     "dash_geo_label": {"ru": "Базы правил (GeoIP / GeoSite):", "en": "Rule databases (GeoIP / GeoSite):"},
     "dash_geo_update": {"ru": "⬇ Обновить GeoIP / GeoSite", "en": "⬇ Update GeoIP / GeoSite"},
     "dash_geo_sources": {"ru": "🔗 Источники (URL)", "en": "🔗 Sources (URL)"},

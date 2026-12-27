@@ -395,7 +395,7 @@ class GatewayEngine:
         fp = None
         last_ino = -1
         try:
-            while not stop_evt.wait(1.2):
+            while not stop_evt.wait(8.0):
                 try:
                     st = log_path.stat()
                 except FileNotFoundError:

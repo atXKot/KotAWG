@@ -16,6 +16,7 @@ from typing import Optional
 from urllib.parse import quote
 
 import psutil
+import requests
 import websocket
 from PySide6.QtCore import QThread, Signal
 
@@ -100,24 +101,25 @@ def _classify_chains(chains: list[str]) -> StreamType:
 
 
 class ConnectionsTelemetryWorker(QThread):
-    """Subscribes to Mihomo WS /connections to compute real-time RX/TX per stream."""
+    """Subscribes to Mihomo WS /connections when visible; drops to 20s low-power HTTP polling when hidden in tray."""
 
     snapshot_ready = Signal(object)  # StreamTrafficSnapshot
     controller_lost = Signal()  # Emitted when Mihomo API WS fails consecutively (e.g. daemon core crash)
 
-    def __init__(self, port: int, secret: str, parent=None) -> None:
+    BACKGROUND_POLL_SEC: float = 20.0
+
+    def __init__(self, port: int, secret: str, background: bool = False, parent=None) -> None:
         super().__init__(parent)
         self._port = port
         self._secret = secret
         self._running = True
+        self._background = bool(background)
         self._stop_evt = threading.Event()
+        self._mode_evt = threading.Event()
         self._ws_lock = threading.Lock()
         self._ws: Optional[websocket.WebSocket] = None
 
-    def stop(self) -> None:
-        """Non-blocking stop: abort even an in-flight connect() safely under lock."""
-        self._running = False
-        self._stop_evt.set()
+    def _abort_active_ws(self) -> None:
         with self._ws_lock:
             ws = self._ws
             self._ws = None
@@ -133,112 +135,181 @@ class ConnectionsTelemetryWorker(QThread):
 
             threading.Thread(target=_abort_ws, daemon=True).start()
 
+    def set_background_mode(self, is_background: bool) -> None:
+        """Toggle between live 1s WS (foreground) and 20s low-power HTTP poll (hidden/minimized)."""
+        flag = bool(is_background)
+        if flag == self._background:
+            return
+        self._background = flag
+        self._mode_evt.set()
+        if flag:
+            # Close the 1s WebSocket immediately so macOS App Nap can engage right away
+            self._abort_active_ws()
+
+    def stop(self) -> None:
+        """Non-blocking stop: abort even an in-flight connect() safely under lock."""
+        self._running = False
+        self._stop_evt.set()
+        self._mode_evt.set()
+        self._abort_active_ws()
+
+    @staticmethod
+    def _process_connections_payload(
+        data: dict,
+        prev_conn_bytes: dict[str, tuple[int, int]],
+        dt: float,
+        first_tick: bool,
+    ) -> tuple[StreamTrafficSnapshot, bool]:
+        conns = data.get("connections") or []
+        snap = StreamTrafficSnapshot(
+            total_download_bytes=int(data.get("downloadTotal", 0)),
+            total_upload_bytes=int(data.get("uploadTotal", 0)),
+        )
+        active_ids: set[str] = set()
+        has_any_delta = False
+        for conn in conns:
+            cid = str(conn.get("id", ""))
+            if not cid:
+                continue
+            active_ids.add(cid)
+            dl = int(conn.get("download", 0))
+            ul = int(conn.get("upload", 0))
+            stream = _classify_chains(conn.get("chains") or [])
+            snap.connections[stream] += 1
+
+            if cid in prev_conn_bytes:
+                prev_dl, prev_ul = prev_conn_bytes[cid]
+            elif first_tick:
+                prev_dl, prev_ul = dl, ul
+            else:
+                prev_dl, prev_ul = 0, 0
+
+            delta_dl = max(0, dl - prev_dl)
+            delta_ul = max(0, ul - prev_ul)
+            if delta_dl or delta_ul:
+                has_any_delta = True
+            snap.rx_delta_bytes[stream] += delta_dl
+            snap.tx_delta_bytes[stream] += delta_ul
+            snap.rx_bps[stream] += delta_dl / dt
+            snap.tx_bps[stream] += delta_ul / dt
+            prev_conn_bytes[cid] = (dl, ul)
+
+        if len(prev_conn_bytes) > len(active_ids):
+            for stale_id in list(prev_conn_bytes.keys()):
+                if stale_id not in active_ids:
+                    prev_conn_bytes.pop(stale_id, None)
+
+        is_idle_zero = (not active_ids) and (not has_any_delta)
+        return snap, is_idle_zero
+
     def run(self) -> None:
-        url = f"ws://127.0.0.1:{self._port}/connections"
+        ws_url = f"ws://127.0.0.1:{self._port}/connections"
+        http_url = f"http://127.0.0.1:{self._port}/connections"
         ws_headers = [f"Authorization: Bearer {self._secret}"] if self._secret else None
+        http_headers = {"Authorization": f"Bearer {self._secret}"} if self._secret else {}
+        no_proxy = {"http": None, "https": None}
 
         prev_conn_bytes: dict[str, tuple[int, int]] = {}
         last_ts = time.monotonic()
         consecutive_failures = 0
         lost_emitted = False
+        first_tick = True
+        last_was_idle_zero = False
 
-        while self._running:
-            try:
-                ws = websocket.WebSocket()
-                with self._ws_lock:
-                    if not self._running:
-                        return
-                    self._ws = ws
-                ws.settimeout(3.0)
-                ws.connect(url, header=ws_headers, http_proxy_host=None, http_proxy_port=None)
-                ws.settimeout(5.0)
-                consecutive_failures = 0
-                lost_emitted = False
-                prev_conn_bytes.clear()
-                last_ts = time.monotonic()
-                first_tick = True
-                last_was_idle_zero = False
-
-                while self._running:
+        http_session = requests.Session()
+        http_session.trust_env = False
+        try:
+            while self._running:
+                self._mode_evt.clear()
+                if self._background:
+                    # Low-power background mode: single HTTP snapshot every 20s (20x fewer wakeups, App Nap friendly)
                     try:
-                        raw = ws.recv()
-                    except websocket.WebSocketTimeoutException:
-                        continue
-                    if not raw:
-                        break
+                        resp = http_session.get(http_url, headers=http_headers, proxies=no_proxy, timeout=3.0)
+                        if resp.status_code == 200:
+                            consecutive_failures = 0
+                            lost_emitted = False
+                            now = time.monotonic()
+                            dt = max(0.2, now - last_ts)
+                            last_ts = now
+                            snap, is_idle_zero = self._process_connections_payload(
+                                resp.json(), prev_conn_bytes, dt, first_tick
+                            )
+                            first_tick = False
+                            if not (is_idle_zero and last_was_idle_zero) and self._running:
+                                self.snapshot_ready.emit(snap)
+                            last_was_idle_zero = is_idle_zero
+                    except Exception as exc:
+                        if self._running:
+                            consecutive_failures += 1
+                            logger.debug("Background connections poll failed (%d): %s", consecutive_failures, exc)
+                            if consecutive_failures == 3 and not lost_emitted:
+                                lost_emitted = True
+                                self.controller_lost.emit()
+                    self._mode_evt.wait(self.BACKGROUND_POLL_SEC)
+                    continue
 
-                    now = time.monotonic()
-                    dt = max(0.2, now - last_ts)
-                    last_ts = now
-
-                    data = json.loads(raw)
-                    conns = data.get("connections") or []
-                    snap = StreamTrafficSnapshot(
-                        total_download_bytes=int(data.get("downloadTotal", 0)),
-                        total_upload_bytes=int(data.get("uploadTotal", 0)),
-                    )
-
-                    active_ids: set[str] = set()
-                    has_any_delta = False
-                    for conn in conns:
-                        cid = str(conn.get("id", ""))
-                        if not cid:
+                try:
+                    ws = websocket.WebSocket()
+                    with self._ws_lock:
+                        if not self._running or self._background:
+                            try:
+                                ws.close()
+                            except Exception:
+                                pass
                             continue
-                        active_ids.add(cid)
-                        dl = int(conn.get("download", 0))
-                        ul = int(conn.get("upload", 0))
-                        stream = _classify_chains(conn.get("chains") or [])
-                        snap.connections[stream] += 1
+                        self._ws = ws
+                    ws.settimeout(3.0)
+                    ws.connect(ws_url, header=ws_headers, http_proxy_host=None, http_proxy_port=None)
+                    ws.settimeout(5.0)
+                    consecutive_failures = 0
+                    lost_emitted = False
+                    last_ts = time.monotonic()
 
-                        if cid in prev_conn_bytes:
-                            prev_dl, prev_ul = prev_conn_bytes[cid]
-                        elif first_tick:
-                            prev_dl, prev_ul = dl, ul
-                        else:
-                            prev_dl, prev_ul = 0, 0
+                    while self._running and not self._background:
+                        try:
+                            raw = ws.recv()
+                        except websocket.WebSocketTimeoutException:
+                            continue
+                        if not raw:
+                            break
 
-                        delta_dl = max(0, dl - prev_dl)
-                        delta_ul = max(0, ul - prev_ul)
-                        if delta_dl or delta_ul:
-                            has_any_delta = True
-                        snap.rx_delta_bytes[stream] += delta_dl
-                        snap.tx_delta_bytes[stream] += delta_ul
-                        snap.rx_bps[stream] += delta_dl / dt
-                        snap.tx_bps[stream] += delta_ul / dt
-                        prev_conn_bytes[cid] = (dl, ul)
+                        now = time.monotonic()
+                        dt = max(0.2, now - last_ts)
+                        last_ts = now
 
-                    first_tick = False
+                        snap, is_idle_zero = self._process_connections_payload(
+                            json.loads(raw), prev_conn_bytes, dt, first_tick
+                        )
+                        first_tick = False
+                        if is_idle_zero and last_was_idle_zero:
+                            continue
+                        last_was_idle_zero = is_idle_zero
 
-                    if len(prev_conn_bytes) > len(active_ids):
-                        for stale_id in list(prev_conn_bytes.keys()):
-                            if stale_id not in active_ids:
-                                prev_conn_bytes.pop(stale_id, None)
-
-                    is_idle_zero = (not active_ids) and (not has_any_delta)
-                    if is_idle_zero and last_was_idle_zero:
-                        continue
-                    last_was_idle_zero = is_idle_zero
-
-                    if self._running:
-                        self.snapshot_ready.emit(snap)
-            except Exception as exc:
-                if self._running:
-                    consecutive_failures += 1
-                    logger.debug("Connections WS reconnecting (attempt %d): %s", consecutive_failures, exc)
-                    if consecutive_failures == 3 and not lost_emitted:
-                        lost_emitted = True
-                        self.controller_lost.emit()
-                    delay = min(15.0, (1.2 * (2 ** min(consecutive_failures - 1, 4))) + random.uniform(0.0, 0.5))
-                    self._stop_evt.wait(delay)
-            finally:
-                with self._ws_lock:
-                    old_ws = self._ws
-                    self._ws = None
-                if old_ws is not None:
-                    try:
-                        old_ws.close()
-                    except Exception:
-                        pass
+                        if self._running:
+                            self.snapshot_ready.emit(snap)
+                except Exception as exc:
+                    if self._running and not self._background:
+                        consecutive_failures += 1
+                        logger.debug("Connections WS reconnecting (attempt %d): %s", consecutive_failures, exc)
+                        if consecutive_failures == 3 and not lost_emitted:
+                            lost_emitted = True
+                            self.controller_lost.emit()
+                        delay = min(15.0, (1.2 * (2 ** min(consecutive_failures - 1, 4))) + random.uniform(0.0, 0.5))
+                        self._mode_evt.wait(delay)
+                finally:
+                    with self._ws_lock:
+                        old_ws = self._ws
+                        self._ws = None
+                    if old_ws is not None:
+                        try:
+                            old_ws.close()
+                        except Exception:
+                            pass
+        finally:
+            try:
+                http_session.close()
+            except Exception:
+                pass
 
 
 class CoreLogWorker(QThread):

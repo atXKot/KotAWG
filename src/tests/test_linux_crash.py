@@ -728,6 +728,80 @@ class TestLinuxCrashSuite(unittest.TestCase):
             assert found is not None
             self.assertEqual(found.name, "tun12")
 
+    def test_v105_battery_and_low_power_optimizations(self) -> None:
+        """Verify battery optimizations: log-level warning, 20s background HTTP telemetry, and 0 FPS steady cat button."""
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication
+
+        from config_builder.generator import generate_mihomo_config
+        from config_builder.models import AppConfig, RoutingMode, StreamType
+        from core.engine import GatewayState
+        from core.ws_streams import ConnectionsTelemetryWorker
+        from ui.theme import DARK_PALETTE
+        from ui.widgets.gateway_button import CatGatewayCircleButton
+
+        # 1. Default log-level is 'warning' (zero per-connection disk/CPU spam)
+        gen = generate_mihomo_config(
+            app_config=AppConfig(routing_mode=RoutingMode.SPLIT_RU_VPN),
+            physical_interface="en0",
+            api_secret="sec",
+            external_vpn_interface="utun4",
+        )
+        parsed = yaml.safe_load(gen.yaml_text)
+        self.assertEqual(parsed["log-level"], "warning")
+
+        # 2. CatGatewayCircleButton runs at 10 FPS (100ms) during burst, then settles to 0 FPS
+        app = QApplication.instance() or QApplication([])
+        _ = app
+        btn = CatGatewayCircleButton(DARK_PALETTE)
+        self.assertEqual(btn._timer.interval(), 100)
+        btn.set_state(GatewayState.RUNNING)
+        btn._anim_until = 0.0  # Simulate burst elapsed
+        btn._sync_timer()
+        self.assertFalse(btn._timer.isActive())
+        btn.close()
+
+        # 3. ConnectionsTelemetryWorker in background mode polls HTTP /connections cleanly
+        class _FakeConnHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                body = json.dumps({
+                    "downloadTotal": 4096,
+                    "uploadTotal": 1024,
+                    "connections": [
+                        {"id": "c1", "download": 4096, "upload": 1024, "chains": ["TUNNEL-1-NODE"]},
+                    ],
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, _fmt: str, *_args) -> None:
+                pass
+
+        srv = HTTPServer(("127.0.0.1", 0), _FakeConnHandler)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            got = []
+            evt = threading.Event()
+            worker = ConnectionsTelemetryWorker(port=port, secret="sec", background=True)
+            worker.snapshot_ready.connect(lambda s: (got.append(s), evt.set()), Qt.ConnectionType.DirectConnection)
+            worker.start()
+            try:
+                self.assertTrue(evt.wait(timeout=3.0), "Background HTTP telemetry did not emit snapshot!")
+            finally:
+                worker.stop()
+                worker.wait(2000)
+            self.assertTrue(got)
+            self.assertEqual(got[0].connections[StreamType.TUNNEL_1], 1)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
     def test_v105_privileged_daemons_updater_and_linux_route_guard_hardening(self) -> None:
         """Verify F-01 (daemon YAML + fail-closed peer auth), F-02 (updater SHA-256 fail-closed + safe argv),
         F-04 (wg-quick suppress_prefixlength preservation + custom fake_ip_cidr + ip rule validation),

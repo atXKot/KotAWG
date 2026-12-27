@@ -467,7 +467,7 @@ class _ManagedMihomoSession:
             return {"ok": True, "message": "Шлюз остановлен. Маршруты и DNS Linux восстановлены."}
 
     def _watchdog_loop(self, watched_pid: int, stop_evt: threading.Event) -> None:
-        while not stop_evt.wait(2.0):
+        while not stop_evt.wait(8.0):
             if watched_pid > 1 and not _is_pid_alive(watched_pid):
                 self.stop()
                 return
