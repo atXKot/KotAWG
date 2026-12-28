@@ -50,6 +50,7 @@ https://t.me/atXKot
 ### Системные требования
 - **Windows:** 10 / 11 (x64).
 - **macOS:** Apple Silicon (arm64).
+- **Linux:**
 - **Обязательно:** установленный и настроенный клиент AmneziaVPN.
 
 ---
